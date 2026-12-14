@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from types import SimpleNamespace
 
+from ..embedding_adapter import query_embedding_input
 from ..faiss_async_persist import get_async_persister
 from ..recall_persona import NO_PERSONA, persona_matches
 from .query_text import MAX_SEARCH_QUERY_CHARS, normalize_query_char_limit
@@ -68,21 +69,35 @@ async def _complete_search(task):
 
 async def _native_search(storage, vector, fetch_k):
     persister = get_async_persister(storage)
-    lock = getattr(persister, "_mutation_lock", None)
+    if (
+        persister is not None
+        and callable(getattr(persister, "search", None))
+    ):
+        return await persister.search(vector, fetch_k)
 
     async def search():
-        index_search = getattr(storage.index, "search", None)
+        # Resolve the live index only after entering the persister's mutation
+        # lock. Rebuild may replace storage.index while this search is queued.
+        index = getattr(storage, "index", None)
+        index_search = getattr(index, "search", None)
         if callable(index_search):
-            return await _complete_search(asyncio.create_task(
-                asyncio.to_thread(index_search, vector.reshape(1, -1), fetch_k)
-            ))
-        # Compatibility with storage implementations exposing only async search.
-        return await _complete_search(asyncio.create_task(storage.search(vector, fetch_k)))
+            # Compatibility for hosts/tests with a persister stub but no bounded
+            # search API. Real installed persisters use their dedicated pool above.
+            return await asyncio.to_thread(
+                index_search, vector.reshape(1, -1), fetch_k
+            )
+        # Older EmbeddingStorage implementations expose only async search.
+        return await storage.search(vector, fetch_k)
 
-    if lock is not None:
-        async with lock:
-            return await search()
-    return await search()
+    if persister is not None:
+        runner = getattr(persister, "run_locked", None)
+        if callable(runner):
+            return await runner(search)
+        lock = getattr(persister, "_mutation_lock", None)
+        if lock is not None:
+            async with lock:
+                return await _complete_search(asyncio.create_task(search()))
+    return await _complete_search(asyncio.create_task(search()))
 
 
 async def retrieve_vectors(
@@ -128,12 +143,13 @@ async def retrieve_vectors(
         import numpy as np
 
         cache = query_embeddings.get()
+        embed_query = getattr(provider, "get_query_embedding", None) or provider.get_embedding
         if cache is None:
-            embedding = await provider.get_embedding(query)
+            embedding = await embed_query(query)
         else:
             key = (id(provider), query)
             if key not in cache:
-                cache[key] = asyncio.create_task(provider.get_embedding(query))
+                cache[key] = asyncio.create_task(embed_query(query))
             embedding = await asyncio.shield(cache[key])
         vector = np.asarray(embedding, dtype=np.float32).ravel()
         if vector.size != storage.dimension or not np.isfinite(vector).all():
@@ -159,10 +175,11 @@ async def retrieve_vectors(
                 if int(doc_id) in documents_by_id]
             exhausted = len(ids) < fetch_k
         else:
-            raw = await db.retrieve(
-                query=query, k=fetch_k, fetch_k=fetch_k, rerank=False,
-                metadata_filters=storage_filters or None,
-            )
+            with query_embedding_input():
+                raw = await db.retrieve(
+                    query=query, k=fetch_k, fetch_k=fetch_k, rerank=False,
+                    metadata_filters=storage_filters or None,
+                )
             # Scoped adapters may return few hits even with more kNN candidates
             # available, so only an unfiltered short result proves exhaustion.
             exhausted = not filters and len(raw) < fetch_k

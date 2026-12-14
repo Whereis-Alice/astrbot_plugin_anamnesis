@@ -4,6 +4,7 @@
 """
 
 import os
+import inspect
 from collections.abc import AsyncGenerator
 from datetime import datetime
 from pathlib import Path
@@ -89,6 +90,7 @@ class CommandHandler:
         initialization_status_callback=None,
         data_dir: str | None = None,
         user_profile_manager=None,
+        summary_runtime=None,
     ):
         """
         初始化命令处理器
@@ -112,6 +114,7 @@ class CommandHandler:
         self.get_initialization_status = initialization_status_callback
         self.data_dir = data_dir
         self.user_profile_manager = user_profile_manager
+        self.summary_runtime = summary_runtime
 
     @staticmethod
     def _format_error_message(
@@ -438,6 +441,26 @@ class CommandHandler:
                 yield event.plain_result(t("summarize.access_denied"))
                 return
 
+            if self.summary_runtime is not None:
+                job = await self.summary_runtime.request_summary(
+                    session_id, message_count, event=event
+                )
+                if not job.get("operation_id"):
+                    yield event.plain_result(job.get("reason", "该会话已有总结任务在运行"))
+                    return
+                yield event.plain_result(
+                    f"总结任务已启动：{job['operation_id']}，共 {job['total_windows']} 个窗口；可在 WebUI 查看进度。"
+                )
+                result = await self.summary_runtime.wait(job["operation_id"])
+                if result["status"] == "completed":
+                    yield event.plain_result(f"总结完成：{result['completed_windows']}/{result['total_windows']} 个窗口，{result['total_messages']} 条消息。")
+                else:
+                    yield event.plain_result(f"总结任务{result['status']}：{result.get('error', '任务中断')}（已完成 {result['completed_windows']}/{result['total_windows']} 个窗口）")
+                return
+
+            revision_reader = getattr(self.conversation_manager, "get_session_revision", None)
+            expected_revision = await revision_reader(session_id) if inspect.iscoroutinefunction(revision_reader) else None
+
             # 获取当前消息数和总结进度
             actual_count = await self.conversation_manager.store.get_message_count(
                 session_id
@@ -492,6 +515,19 @@ class CommandHandler:
             if not history_messages:
                 yield event.plain_result(t("summarize.fetch_failed"))
                 return
+            requested_start = last_summarized_index
+            summary_end_index = actual_count
+            if expected_revision is not None:
+                if (await revision_reader(session_id) != expected_revision
+                        or len(history_messages) != actual_count - requested_start):
+                    yield event.plain_result("会话历史已变化，请重新发起总结。")
+                    return
+                while history_messages and getattr(history_messages[-1], "role", None) != "assistant":
+                    history_messages.pop()
+                summary_end_index = requested_start + len(history_messages)
+                if len(history_messages) < 2:
+                    yield event.plain_result("没有以 Bot 回复结束的完整对话可总结。")
+                    return
 
             # 获取 persona_id
             from .utils import get_persona_id
@@ -534,17 +570,25 @@ class CommandHandler:
             metadata["source_window"] = {
                 "session_id": session_id,
                 "start_index": last_summarized_index,
-                "end_index": actual_count,
-                "message_count": actual_count - last_summarized_index,
+                "end_index": summary_end_index,
+                "message_count": len(history_messages),
                 "triggered_by": "manual",
             }
             metadata["source_session_id"] = session_id
+            if expected_revision is not None:
+                metadata["source_revision"] = expected_revision
+            source_ids = [message.get("id") if isinstance(message, dict) else getattr(message, "id", None) for message in history_messages]
+            if all(isinstance(value, int) and not isinstance(value, bool) and value > 0 for value in source_ids):
+                metadata["source_message_ids"] = source_ids
             metadata.update(
                 group_metadata_from_messages(history_messages)
                 or group_metadata_for_event(event)
             )
 
-            await self.memory_engine.add_memory(
+            if expected_revision is not None and await revision_reader(session_id) != expected_revision:
+                yield event.plain_result("会话历史已变化，本次总结未写入。")
+                return
+            memory_id = await self.memory_engine.add_memory(
                 content=content,
                 session_id=memory_scope,
                 persona_id=persona_id,
@@ -564,12 +608,24 @@ class CommandHandler:
                 ),
             )
 
-            await self.conversation_manager.update_session_metadata(
-                session_id, "last_summarized_index", actual_count
-            )
-            await self.conversation_manager.update_session_metadata(
-                session_id, "pending_summary", None
-            )
+            if memory_id is None:
+                raise RuntimeError("记忆写入未返回 ID，不能推进总结进度")
+            batch = getattr(self.conversation_manager, "update_session_metadata_batch_if_revision", None)
+            if expected_revision is not None and inspect.iscoroutinefunction(batch):
+                current_cursor = int(await self.conversation_manager.get_session_metadata(session_id, "last_summarized_index", 0) or 0)
+                committed = await batch(session_id, {"last_summarized_index": max(current_cursor, summary_end_index), "pending_summary": None}, expected_revision)
+                if not committed:
+                    await self.memory_engine.undo_summary_write(memory_id, None)
+                    yield event.plain_result("会话历史已变化，本次总结已回滚。")
+                    return
+            else:
+                current_cursor = int(await self.conversation_manager.get_session_metadata(session_id, "last_summarized_index", 0) or 0)
+                await self.conversation_manager.update_session_metadata(
+                    session_id, "last_summarized_index", max(current_cursor, summary_end_index)
+                )
+                await self.conversation_manager.update_session_metadata(
+                    session_id, "pending_summary", None
+                )
 
             topics = ", ".join(metadata.get("topics", [])) or t("common.none")
             yield event.plain_result(

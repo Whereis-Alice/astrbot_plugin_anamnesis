@@ -49,6 +49,10 @@ Ranking combines:
 | Retrieval boundaries | Candidates can be filtered by minimum importance, vector similarity, and memory type |
 | Recent-memory reserve | Dedicated slots keep recent in-scope memories from being displaced by similarity ranking alone |
 | Recent context | Recall can include recent conversation within a configured age limit to reduce topic drift |
+| Current image | Reuses a description AstrBot already attached to the current actual image; no extra vision call |
+| Short follow-up | Optionally rechecks a few still-valid memories actually injected in the prior turn |
+
+Image-caption recall and recall tracing are enabled by default; follow-up continuity is disabled. View traces on the Runtime page. They are bounded, stay in memory, and omit query text by default.
 
 ## Who can access which memories?
 

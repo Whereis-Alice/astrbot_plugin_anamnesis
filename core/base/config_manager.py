@@ -18,6 +18,37 @@ from .config_validator import (
 from .exceptions import ConfigurationError
 
 
+class SessionConfigView:
+    """Look up one exact origin; global configuration is never mutated."""
+
+    def __init__(self, manager, session_id: str):
+        self.manager = manager
+        self.session_id = session_id
+
+    def get(self, key: str, default=None):
+        from .config_validator import SESSION_OVERRIDE_PATHS
+
+        if key in SESSION_OVERRIDE_PATHS:
+            for rule in self.manager.get("session_policy.overrides", []):
+                if rule["session_id"] == self.session_id and key in rule["settings"]:
+                    return rule["settings"][key]
+        return deepcopy(self.manager.get(key, default))
+
+    def get_section(self, section: str) -> dict:
+        from .config_validator import SESSION_OVERRIDE_PATHS
+
+        result = deepcopy(self.manager.get_section(section))
+        for path in SESSION_OVERRIDE_PATHS:
+            if not path.startswith(section + "."):
+                continue
+            parts = path.split(".")[1:]
+            target = result
+            for part in parts[:-1]:
+                target = target.setdefault(part, {})
+            target[parts[-1]] = self.get(path)
+        return result
+
+
 class ConfigManager:
     """配置管理器"""
 
@@ -122,6 +153,10 @@ class ConfigManager:
             配置节字典
         """
         return self._config.get(section, {})
+
+    def for_session(self, session_id: str):
+        """Return an immutable scoped view of explicitly overridable settings."""
+        return SessionConfigView(self, session_id)
 
     def get_all(self) -> dict[str, Any]:
         """获取所有配置"""

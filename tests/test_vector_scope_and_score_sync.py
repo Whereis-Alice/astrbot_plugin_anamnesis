@@ -138,6 +138,48 @@ async def test_cancelled_faiss_worker_finishes_before_mutation_lock_is_released(
 
 
 @pytest.mark.asyncio
+async def test_legacy_search_resolves_replaced_index_after_acquiring_lock(monkeypatch):
+    lock = asyncio.Lock()
+    old_calls, new_calls = [], []
+
+    class SearchIndex:
+        def __init__(self, calls):
+            self.calls = calls
+
+        def search(self, vector, k):
+            self.calls.append(threading.get_ident())
+            return np.zeros((1, k)), np.ones((1, k), dtype="int64")
+
+    storage = SimpleNamespace(index=SearchIndex(old_calls))
+
+    async def run_locked(callback):
+        async with lock:
+            return await callback()
+
+    monkeypatch.setattr(
+        vector_search,
+        "get_async_persister",
+        lambda _: SimpleNamespace(run_locked=run_locked),
+    )
+    await lock.acquire()
+    search = asyncio.create_task(
+        vector_search._native_search(storage, np.zeros(2), 1)
+    )
+    try:
+        await asyncio.sleep(0)
+        storage.index = SearchIndex(new_calls)
+        lock.release()
+        await asyncio.wait_for(search, 2)
+        assert old_calls == []
+        assert len(new_calls) == 1
+    finally:
+        if lock.locked():
+            lock.release()
+        if not search.done():
+            await asyncio.gather(search, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_cancelled_shared_embedding_is_cleaned_up_by_owning_scope():
     entered, cancelled = asyncio.Event(), asyncio.Event()
 

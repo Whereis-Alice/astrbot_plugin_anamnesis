@@ -3,13 +3,13 @@
 自 core/utils/__init__.py 拆分，保持行为不变
 """
 
+import json
 import re
 import time
-from typing import Any
 from datetime import datetime
-import json
-from astrbot.api import logger
+from typing import Any
 
+from astrbot.api import logger
 
 # ── 记忆注入 marker 中和（Bug E：跨轮 prompt injection 防护）─────────────────
 # 允许出现在 marker 名内部/前后的"填充"字符：空白、下划线、连字符、零宽字符。
@@ -152,7 +152,8 @@ def _clip_injection_text(text: str, limit: int) -> str:
 
 
 def format_memories_for_injection(
-    memories: list, *, max_chars: int = 6000, entry_max_chars: int = 1200
+    memories: list, *, max_chars: int = 6000, entry_max_chars: int = 1200,
+    emitted_ids: list | None = None,
 ) -> str:
     """
     将检索到的记忆列表格式化为单个字符串，以便注入到 System Prompt。
@@ -266,6 +267,10 @@ def format_memories_for_injection(
                 entry = _clip_injection_text(entry, available)
                 remaining -= len(entry) + separator_size
             formatted_entries.append(entry)
+            if emitted_ids is not None:
+                memory_id = mem.get("id", mem.get("doc_id")) if isinstance(mem, dict) else getattr(mem, "doc_id", None)
+                if isinstance(memory_id, (int, str)) and not isinstance(memory_id, bool):
+                    emitted_ids.append(memory_id)
 
             logger.debug(
                 f"[format_memories_for_injection] 格式化记忆 #{idx}: 重要性={importance:.2f}, "
@@ -306,6 +311,7 @@ def format_memories_for_fake_tool_call(
     *,
     max_chars: int = 6000,
     entry_max_chars: int = 1200,
+    emitted_ids: list | None = None,
 ) -> list[dict]:
     """将检索到的记忆列表格式化为伪造的工具调用消息对。
 
@@ -407,6 +413,9 @@ def format_memories_for_fake_tool_call(
         tool_result_json = encode_result()
     if not serialized_results:
         return []
+    if emitted_ids is not None:
+        emitted_ids.extend(item["id"] for item in serialized_results
+                           if isinstance(item["id"], (str, int)) and not isinstance(item["id"], bool))
 
     # 构造 assistant 消息（伪造的工具调用）
     assistant_msg: dict[str, Any] = {

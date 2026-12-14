@@ -7,6 +7,7 @@ import asyncio
 import math
 import re
 import time
+import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -28,6 +29,16 @@ from ..utils import (
     format_memories_for_fake_tool_call,
     format_memories_for_injection,
     get_persona_id,
+)
+from .recall_runtime import (
+    RecallRuntime,
+    bounded_int,
+    is_short_followup,
+    merge_continuity,
+    read_continuity_memories,
+    recall_boundary,
+    session_options,
+    trace_candidates,
 )
 
 if TYPE_CHECKING:
@@ -93,6 +104,15 @@ class MemoryRecall:
         self.message_utils = message_utils
         self.injection_adapter = injection_adapter
         self.user_profile_manager = user_profile_manager
+        self._recall_runtime = RecallRuntime(config_manager)
+
+    def get_recall_traces(self, session_id: str | None = None, limit: int = 50) -> list[dict]:
+        """Return copies of bounded runtime traces for the administrator UI."""
+        return self._recall_runtime.traces(session_id, limit)
+
+    def clear_recall_state(self, session_id: str | None = None) -> None:
+        """Clear follow-up leases and diagnostics on reset/unload."""
+        self._recall_runtime.clear(session_id)
 
     @staticmethod
     def _message_timestamp_seconds(value) -> float | None:
@@ -145,11 +165,35 @@ class MemoryRecall:
         self, event: AstrMessageEvent, req: ProviderRequest
     ):
         """Query and inject long-term memory before LLM request"""
+        started = time.monotonic()
+        session_id = getattr(event, "unified_msg_origin", "")
+        trace = {"id": uuid.uuid4().hex, "timestamp": time.time(),
+                 "session_id": session_id if isinstance(session_id, str) else "",
+                 "status": "skipped", "reason": "no_user_content", "query_chars": 0,
+                 "strategy": "current_query", "image_caption_count": 0,
+                 "candidates": [], "followup_ids": [], "episode_ids": [],
+                 "injected_ids": [], "injection_chars": 0}
+        lease_holder = []
+        try:
+            await self._handle_memory_recall(event, req, trace, lease_holder)
+        except asyncio.CancelledError:
+            trace.update(status="cancelled", reason="request_cancelled")
+            raise
+        finally:
+            if lease_holder and trace["status"] != "injected":
+                self._recall_runtime.abandon(lease_holder[0])
+            trace["elapsed_ms"] = round((time.monotonic() - started) * 1000, 2)
+            self._recall_runtime.record(trace)
+
+    async def _handle_memory_recall(self, event, req, trace, lease_holder):
         try:
             if not is_event_memory_allowed(self.config_manager, event):
                 logger.debug("当前事件不在记忆白名单中，跳过记忆召回")
+                trace["reason"] = "not_allowed"
+                self._recall_runtime.clear_continuity(trace["session_id"])
                 return
             session_id = event.unified_msg_origin
+            options = session_options(self.config_manager, session_id)
             logger.debug(f"[DEBUG-Recall] 获取到 unified_msg_origin: {session_id}")
 
             # 检测异常session_id
@@ -189,6 +233,19 @@ class MemoryRecall:
 
                 # 先提取用户消息（消息存储和召回都需要）
                 actual_query = await self.message_utils.get_event_message_str(event)
+                captions = []
+                if options.get("recall_engine.image_caption_recall_enabled", True):
+                    caption_reader = getattr(self.message_utils, "current_image_captions", None)
+                    if callable(caption_reader):
+                        captured = caption_reader(event, req)
+                        if isinstance(captured, (list, tuple)):
+                            captions = [caption for caption in captured
+                                        if isinstance(caption, str) and caption.strip()]
+                recall_query = actual_query
+                if captions:
+                    recall_query = "\n".join([actual_query, *[f"[图片描述] {caption}" for caption in captions]]).strip()
+                    trace.update(strategy="image_caption", image_caption_count=len(captions))
+                trace["input_query_chars"] = len(recall_query)
 
                 request_query = (
                     prompt_text.strip() if isinstance(prompt_text, str) else ""
@@ -253,9 +310,11 @@ class MemoryRecall:
                     logger.debug(
                         f"[{session_id}] top_k={top_k} <= 0，跳过记忆检索和注入"
                     )
+                    trace["reason"] = "recall_disabled"
+                    self._recall_runtime.clear_continuity(session_id)
                     return
 
-                if not actual_query:
+                if not recall_query:
                     logger.warning(f"[{session_id}] 原始用户消息为空，跳过记忆召回")
                     return
 
@@ -275,12 +334,37 @@ class MemoryRecall:
 
                 recall_session_id = resolve_memory_scope(self.config_manager, event)
                 recall_persona_id = persona_id if use_persona_filtering else None
+                trace.update(scope=recall_session_id, persona_id=persona_id)
+                followup = bool(not captions and is_short_followup(actual_query))
+                lease = None
+                if options.get("recall_engine.followup_enabled", False):
+                    try:
+                        boundary = await recall_boundary(self.context, self.conversation_manager,
+                            event, req, persona_id, recall_session_id, use_persona_filtering)
+                        if boundary is not None:
+                            ttl = bounded_int(options.get("recall_engine.followup_ttl_seconds", 180), 180, 10, 3600)
+                            turns = bounded_int(options.get("recall_engine.followup_max_turns", 2), 2, 1, 5)
+                            lease = self._recall_runtime.begin(boundary, ttl=ttl, max_turns=turns)
+                            lease_holder.append(lease)
+                            trace.update(branch_id=boundary.conversation_id, revision=boundary.revision)
+                        else:
+                            self._recall_runtime.clear_continuity(session_id)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.warning("无法确认追问会话边界，本轮只执行普通召回", exc_info=True)
+                        self._recall_runtime.clear_continuity(session_id)
+                else:
+                    self._recall_runtime.clear_continuity(session_id)
 
                 # 仅限制检索副本；原始消息继续用于存储、时间解析与请求正文。
                 query_limit = query_char_limit(self.config_manager)
                 query_for_search = build_automatic_recall_query(
-                    actual_query, max_chars=query_limit
+                    actual_query or recall_query,
+                    "\n".join(f"[图片描述] {caption}" for caption in captions) if actual_query else "",
+                    max_chars=query_limit,
                 )
+                current_search_query = query_for_search
 
                 # 上下文扩展：拼接最近2轮对话作为查询，提升检索精准度
                 if self.config_manager.get(
@@ -320,7 +404,7 @@ class MemoryRecall:
                             if context_parts:
                                 expanded = " | ".join(context_parts)
                                 query_for_search = build_automatic_recall_query(
-                                    actual_query, expanded, max_chars=query_limit
+                                    current_search_query, expanded, max_chars=query_limit
                                 )
                                 logger.debug(
                                     f"[{session_id}] 上下文扩展查询: "
@@ -331,6 +415,9 @@ class MemoryRecall:
                         logger.warning(f"[{session_id}] 获取上下文扩展失败: {e}")
 
                 # 执行记忆召回
+                trace["query_chars"] = len(query_for_search)
+                if options.get("recall_engine.trace_store_query", False):
+                    trace["query"] = query_for_search[:2000]
                 logger.debug(
                     f"[{session_id}] 开始记忆召回，查询='{query_for_search[:80]}...'"
                 )
@@ -345,13 +432,30 @@ class MemoryRecall:
                     "persona_id": recall_persona_id,
                 }
                 async def retrieve():
-                    from ..retrieval.temporal_retrieval import search_with_time
                     from ..retrieval.temporal_query import resolve_context_timezone
+                    from ..retrieval.temporal_retrieval import search_with_time
                     from ..utils import get_now_datetime
                     zone = resolve_context_timezone(self.context, self.config_manager, session_id)
-                    results, _ = await search_with_time(
+                    results, details = await search_with_time(
                         self.memory_engine, **search_kwargs, config_manager=self.config_manager,
                         time_query=actual_query, now=get_now_datetime(zone), timezone_name=zone)
+                    trace["temporal"] = details
+                    if not options.get("recall_engine.trace_store_query", False) and details.get("time_range"):
+                        trace["temporal"] = {**details, "time_range": {
+                            key: value for key, value in details["time_range"].items() if key != "expression"}}
+                    trace["candidates"] = trace_candidates(results)
+                    if followup and lease is not None and lease.previous is not None:
+                        maximum = bounded_int(options.get("recall_engine.followup_max_memories", 2), 2, 1, 5)
+                        try:
+                            previous = await read_continuity_memories(self.memory_engine, lease, maximum)
+                            results = merge_continuity(results, previous, top_k)
+                            trace["followup_ids"] = [item.doc_id for item in previous if item.doc_id in {row.doc_id for row in results}]
+                            if trace["followup_ids"]:
+                                trace["strategy"] = "followup_continuity"
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            logger.warning("追问记忆复检失败，本轮只使用当前检索结果", exc_info=True)
                     administration = getattr(self.memory_engine, "memory_administration", None)
                     episodes = []
                     if administration is not None and self.config_manager.get("episodic_memory.enabled", False):
@@ -371,6 +475,7 @@ class MemoryRecall:
                             timeout=search_timeout,
                         )
                 except (asyncio.TimeoutError, TimeoutError):
+                    trace.update(status="timeout", reason="search_timeout")
                     if search_timeout is None:
                         # 不限时模式下仍可能收到 Provider/数据库自身的超时异常；
                         # 这不是本插件的截止时间，但同样应静默跳过本轮注入。
@@ -384,6 +489,16 @@ class MemoryRecall:
                             f"本轮跳过记忆注入"
                         )
                     return
+
+                if lease is not None:
+                    current_persona = await get_persona_id(self.context, event)
+                    current_boundary = await recall_boundary(self.context, self.conversation_manager,
+                        event, req, current_persona, resolve_memory_scope(self.config_manager, event),
+                        use_persona_filtering)
+                    if current_boundary != lease.boundary or not self._recall_runtime.current(lease):
+                        trace.update(status="skipped", reason="conversation_changed")
+                        return
+                trace["episode_ids"] = [episode["id"] for episode in recalled_episodes]
 
                 if recalled_memories or recalled_episodes:
                     logger.debug(
@@ -453,7 +568,11 @@ class MemoryRecall:
                             "recall_engine.injection_entry_max_chars", 1200
                         ),
                     }
-                    memory_str = format_memories_for_injection(memory_list, **format_options)
+                    emitted_ids = []
+                    memory_str = ""
+                    if injection_method != "fake_tool_call":
+                        memory_str = format_memories_for_injection(memory_list,
+                            emitted_ids=emitted_ids, **format_options)
 
                     if injection_method == "user_message_before":
                         if memory_str:
@@ -474,10 +593,12 @@ class MemoryRecall:
                             k=self.config_manager.get("recall_engine.top_k", 5),
                             session_filtered=recall_session_id is not None,
                             persona_filtered=use_persona_filtering,
+                            emitted_ids=emitted_ids,
                             **format_options,
                         )
                         if fake_messages:
                             req.contexts.extend(fake_messages)
+                            trace["injection_chars"] = len(fake_messages[-1].get("content", ""))
                             logger.debug(
                                 f"[{session_id}] 成功以伪造工具调用方式注入 "
                                 f"{len(recalled_memories)} 条记忆"
@@ -486,6 +607,8 @@ class MemoryRecall:
                         # extra_user_content（推荐）：追加到用户消息末尾，
                         # 不影响前缀缓存且 mark_as_temp 后不污染对话历史
                         if memory_str:
+                            if getattr(req, "extra_user_content_parts", None) is None:
+                                req.extra_user_content_parts = []
                             req.extra_user_content_parts.append(
                                 TextPart(text=memory_str).mark_as_temp()
                             )
@@ -493,12 +616,21 @@ class MemoryRecall:
                             f"[{session_id}] 成功向用户消息末尾注入 "
                             f"{len(recalled_memories)} 条记忆"
                         )
+                    trace.update(status="injected" if emitted_ids else "skipped",
+                                 reason="injected" if emitted_ids else "injection_budget",
+                                 injected_ids=emitted_ids, injection_method=injection_method)
+                    if memory_str:
+                        trace["injection_chars"] = len(memory_str)
+                    if lease is not None:
+                        self._recall_runtime.finish(lease, recalled_memories, emitted_ids, followup=followup)
                 else:
+                    trace["reason"] = "no_matches"
                     logger.debug(f"[{session_id}] 未找到相关记忆")
 
         except asyncio.CancelledError:
             raise
         except Exception as e:
+            trace.update(status="error", reason="recall_error", error_type=type(e).__name__)
             logger.error(f"处理 on_llm_request 钩子时发生错误: {e}", exc_info=True)
 
     # ==================== 注入清理 ====================

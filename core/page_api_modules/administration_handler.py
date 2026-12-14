@@ -24,6 +24,9 @@ class AdministrationPageMixin:
             "jobs/create": ("POST", "create_job"), "jobs/action": ("POST", "job_action"),
             "episodes": ("GET", "episodes"), "episodes/delete": ("POST", "delete_episode"),
             "projection": ("GET", "projection"), "projection/repair": ("POST", "repair_projection"),
+            "merges/preview": ("POST", "merge_preview"), "merges/execute": ("POST", "merge_execute"),
+            "merges/status": ("GET", "merge_status"), "merges/rollback": ("POST", "merge_rollback"),
+            "merges/cancel": ("POST", "merge_cancel"),
         }
         for path, (method, action) in routes.items():
             async def endpoint(action=action):
@@ -83,6 +86,16 @@ class AdministrationPageMixin:
                 )
             elif action == "deletion_status":
                 result = await service.deletion_status(operation_id, actor=actor)
+            elif action == "merge_preview":
+                result = await service.preview_selected_merge(payload.get("memory_ids"), actor=actor)
+            elif action == "merge_execute":
+                result = await service.execute_selected_merge(operation_id, payload.get("confirmation_token"), actor=actor)
+            elif action == "merge_status":
+                result = await service.selected_merge_status(operation_id, actor=actor)
+            elif action == "merge_rollback":
+                result = await service.rollback_selected_merge(operation_id, actor=actor)
+            elif action == "merge_cancel":
+                result = await service.cancel_selected_merge(operation_id, actor=actor)
             elif action in ("restore", "purge"):
                 result = await service.restore(operation_id, actor=actor, purge=action == "purge")
             elif action == "remove":

@@ -19,6 +19,7 @@ import {
   nodeBadge,
 } from "./modules/index.js";
 import { MemoryDeletion } from "./modules/memory-deletion.js";
+import { RuntimePage } from "./modules/runtime-page.js";
 
 (() => {
   "use strict";
@@ -34,6 +35,7 @@ import { MemoryDeletion } from "./modules/memory-deletion.js";
     langKey: "anamnesis:lang",
   };
   const THEME_KEY = STORAGE.key("theme");
+  const SKIN_KEY = STORAGE.key("skin");
   const LANG_KEY = STORAGE.langKey;
   const SIDEBAR_KEY = STORAGE.key("sidebar-expanded");
 
@@ -87,6 +89,7 @@ import { MemoryDeletion } from "./modules/memory-deletion.js";
   const profilePage = new ProfilePage(state, api, peekPanel);
   const settingsPage = new SettingsPage(state, api);
   const administrationPage = new AdministrationPage(state, api, peekPanel, deletion);
+  const runtimePage = new RuntimePage(state, api);
   const workspaceShell = new WorkspaceShell(SIDEBAR_KEY);
 
   function hydrateIcons() {
@@ -168,6 +171,8 @@ import { MemoryDeletion } from "./modules/memory-deletion.js";
      Sidebar / Routing
      ================================================================ */
   function switchPage(name) {
+    if (state.page === "memory" && name !== "memory") memoryPage.merge?.pause();
+    runtimePage.setActive(name === "runtime");
     state.page = name;
     workspaceShell.setPage(name);
 
@@ -193,6 +198,7 @@ import { MemoryDeletion } from "./modules/memory-deletion.js";
     if (name === "profiles") profilePage.fetch();
     if (name === "settings") settingsPage.fetch();
     if (name === "administration") administrationPage.fetch().catch(error => console.error(error));
+    if (name === "memory") memoryPage.merge?.resume();
   }
 
   function normalizeLocale(locale) {
@@ -215,6 +221,23 @@ import { MemoryDeletion } from "./modules/memory-deletion.js";
     });
 
     document.getElementById("theme-toggle").addEventListener("click", toggleTheme);
+
+    const skinSelect = document.getElementById("skin-select");
+    let skin = "archive";
+    try {
+      const savedSkin = localStorage.getItem(SKIN_KEY);
+      if (savedSkin === "studio" || savedSkin === "archive") skin = savedSkin;
+    } catch (e) { console.warn("[Anamnesis] Failed to read skin preference:", e); }
+    document.documentElement.dataset.skin = skin;
+    if (skinSelect) {
+      skinSelect.value = skin;
+      skinSelect.addEventListener("change", () => {
+        const next = skinSelect.value === "studio" ? "studio" : "archive";
+        document.documentElement.dataset.skin = next;
+        try { localStorage.setItem(SKIN_KEY, next); }
+        catch (e) { console.warn("[Anamnesis] Failed to save skin preference:", e); }
+      });
+    }
 
     const langMenu = document.getElementById("lang-menu");
     document.querySelectorAll(".lang-option[data-lang]").forEach(option => {
@@ -282,6 +305,7 @@ import { MemoryDeletion } from "./modules/memory-deletion.js";
     }
     if (state.page === "profiles") profilePage.render();
     if (state.page === "settings") settingsPage.fetch();
+    runtimePage.refreshLabels();
 
     const peekPanelEl = document.getElementById("peek-panel");
     const peekVisible = peekPanelEl && peekPanelEl.classList.contains("visible");
@@ -364,6 +388,7 @@ import { MemoryDeletion } from "./modules/memory-deletion.js";
     profilePage.initEventListeners();
     settingsPage.initEventListeners();
     administrationPage.initEventListeners();
+    runtimePage.initEventListeners();
     deletion.init();
 
     document.getElementById("peek-close").addEventListener("click", () => peekPanel.close());

@@ -124,12 +124,30 @@ class AnamnesisPlugin(Star):
         self._terminating = False
 
         self.page_api = None
+        from .core.plugin_read_service import PluginReadService
+        self.plugin_read_service = PluginReadService(self)
         set_active_plugin(self)
 
         self._register_official_page_api_if_available()
 
         # 启动非阻塞的初始化任务
         self._create_tracked_task(self._initialize_plugin())
+
+    async def initialize(self):
+        """Register optional contracts in the host's plugin lifecycle scope."""
+        if not self.config_manager.get("plugin_service.enabled", False):
+            return
+        service = getattr(self.context, "service", None)
+        if service is None or not callable(getattr(service, "provide", None)):
+            logger.warning("跨插件只读服务需要 AstrBot 4.30.4+，其他功能可继续使用")
+            return
+        try:
+            from .service_protocol import MemoryRecallService
+        except ImportError:
+            logger.warning("宿主尚不支持只读服务契约，已跳过注册")
+            return
+        service.provide((MemoryRecallService, self.plugin_read_service))
+        self.plugin_read_service.registered = True
 
     def _register_official_page_api_if_available(self) -> None:
         """按需注册官方插件页面 API，避免旧版 AstrBot 因导入失败而无法加载插件。"""
@@ -258,6 +276,7 @@ class AnamnesisPlugin(Star):
                     consolidation_manager=self.initializer.consolidation_manager,
                     user_profile_manager=self.user_profile_manager,
                 )
+                await self.event_handler.summary_runtime.start()
 
             # 创建命令处理器（幂等）
             if not self.command_handler:
@@ -271,6 +290,7 @@ class AnamnesisPlugin(Star):
                     initialization_status_callback=self._get_initialization_status_message,
                     data_dir=self._data_dir,
                     user_profile_manager=self.user_profile_manager,
+                    summary_runtime=self.event_handler.summary_runtime,
                 )
 
             self._register_agent_tools_if_needed()
@@ -809,6 +829,9 @@ class AnamnesisPlugin(Star):
         """Cleanup logic when plugin stops"""
         logger.info("Anamnesis 插件正在停止...")
         self._terminating = True
+        read_service = getattr(self, "plugin_read_service", None)
+        if read_service is not None:
+            await read_service.shutdown()
         if get_active_plugin() is self:
             set_active_plugin(None)
 

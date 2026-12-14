@@ -230,3 +230,17 @@ test("batchEdit aborts without posting when the dialog is cancelled", async () =
   assert.equal(closed, true);
   assert.equal(state.memory.selectedIds.size, 1);
 });
+
+test("selected memory IDs remain selected as the table moves between pages", () => {
+  const state = createState();
+  const page = new MemoryPage(state, {}, {});
+  const first = { memory_id: 11, status: "active" };
+  const second = { memory_id: 22, status: "active" };
+  assert.equal(page.setSelected(first, true), true);
+  state.memory.items = [second]; // The next page replaces visible rows only.
+  assert.equal(page.setSelected(second, true), true);
+  assert.deepEqual([...state.memory.selectedIds], [11, 22]);
+  assert.deepEqual(page.merge.getSelection(), [
+    { memory_id: 11, status: "active" }, { memory_id: 22, status: "active" },
+  ]);
+});

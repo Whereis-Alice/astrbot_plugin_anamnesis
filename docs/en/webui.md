@@ -1,5 +1,9 @@
 # WebUI
 
+Version 3.8.0 adds a Runtime page for actual-recall traces, manual/idle summary progress, and exact-session/persona read grants for other AstrBot plugins (AstrBot 4.30.4+; disabled by default). The Memory page can preview, confirm, track, cancel, or undo a merge of 2–20 memories from one session. The source scope, persona, and actual chat origin must match.
+
+Group filtering by name or ID, cross-page selection, and batch-deletion progress are already available from 3.7.0. They can be combined with keyword, status, and memory-type filters. The toolbar skin picker switches between Archive and Studio, with the choice saved in the browser.
+
 Since 3.5.18, a profile fact's details offer “Pause adoption”. Pause an incorrect interpretation and record a reason while retaining text, evidence and review history. Paused facts are excluded from injection and active previews until an administrator explicitly confirms resuming. Editing or automatic extraction cannot release the hold. Actions bind to the current scope, key, claim ID and revision; refresh stale details. Normal memory summaries are separate data and should be edited or archived separately when incorrect.
 
 3.5.0 adds profile review, evidence and history, date-range debugging, and an Administration page for recovery, correction rollback, import jobs, independent evaluation and optional events. See [the update guide](/en/memorix-adaptations-3.5.0).
@@ -24,6 +28,23 @@ AstrBot `4.24.2` or later is recommended. Older versions can still run the plugi
 | Graph view | Browse entities, relationships, and memory connections |
 | System status | Review active, archived, and deleted counts plus graph, atom, importance, and session statistics |
 | Prompt management | Browse prompts by category, edit overrides, identify customized templates, and restore or load defaults |
+| Runtime management | Review summary jobs and actual-recall traces; manage cross-plugin read grants |
+
+## Merge selected memories
+
+1. Select 2–20 active memories on the Memory page. They must belong to one actual source session, memory scope, and persona, with no in-flight write.
+2. Click **Merge** and review the live source facts alongside the LLM-generated result. If source content or lifecycle changes after preview, create a new preview.
+3. Confirm to run the job in the background. The page and progress panel show source progress. After completion, undo the batch; source memories remain as recoverable archives, and undo restores them and removes the merged result.
+
+The confirmation token stays in the current page and expires after five minutes. Leaving or refreshing the page requires a new preview. Merge archiving is a separate operation from permanent deletion.
+
+## Runtime and recall diagnostics
+
+The Runtime page shows background manual and optional idle-summary jobs, window progress, and final states. The summarize command still targets the current chat. Enter a full source origin on the page to start a task for another session. Idle summaries are off by default and can be enabled in plugin settings.
+
+Actual-recall traces include the strategy, candidate IDs and score components, IDs actually injected, status, and elapsed time. A bounded number of records stay in memory and are cleared when the plugin reloads. Query text is not stored by default. Enable `recall_engine.trace_store_query` only when query content is specifically needed for troubleshooting.
+
+Cross-plugin reads use an optional in-process host service, not an extra HTTP listener. Run AstrBot 4.30.4+, enable `plugin_service.enabled`, and reload the plugin. Then an administrator can issue a time-limited grant for one complete source origin and explicit persona. The token is shown once and can be revoked; callers can read only recent memories or search results within that grant.
 
 ## Manage memories by group
 

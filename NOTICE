@@ -67,3 +67,22 @@ Memorix describes its core as adapted from A_memorix. These mechanisms were
 implemented for Anamnesis's existing storage, identity and lifecycle model.
 This attribution does not imply affiliation or endorsement. Both projects are
 distributed under AGPL-3.0; see LICENSE.
+
+LivingMemory 2.18.0 adaptation review (Anamnesis 3.8.0)
+--------------------------------------------------------------------------------
+The 3.8.0 feature review referenced astrbot_plugin_livingmemory 2.18.0 by
+lxfight, pinned to commit 71e37a9e16db9f29077a511495687ad87a33e25d:
+https://github.com/lxfight-s-Astrbot-Plugins/astrbot_plugin_livingmemory
+
+Anamnesis 3.8.0 adapts selected ideas including current-message image-caption
+recall, optional short follow-ups and idle summaries, bounded in-memory recall
+traces, separate Embedding prefixes, an optional exact-origin/persona read
+service, common/advanced settings, and exact-session overrides. Selected-memory
+merge and task progress are implemented against Anamnesis's existing
+administration and recovery model. Anamnesis group filtering and batch-deletion
+progress predate this review in version 3.7.0. These are selective adaptations,
+not a claim that the LivingMemory 2.18.0 release was merged wholesale. They
+retain Anamnesis's existing names, storage, scope, persona, and authorization
+boundaries. FAISS search concurrency and shared graph-edge ownership also adopt
+selected reliability ideas within those existing lifecycle guards. This
+attribution does not imply affiliation or endorsement.

@@ -26,7 +26,7 @@ features:
   - title: 时间感知生命周期
     details: 记忆原子拥有 TTL、衰减、访问强化和自动清理机制。
   - title: 插件页面管理
-    details: 在 AstrBot Pages 中查看、搜索、调试召回和浏览知识图谱。
+    details: 在 AstrBot Pages 中筛选、批量处理和合并记忆，查看任务进度、实际召回追踪并浏览知识图谱。
   - title: 数据安全
     details: 支持版本备份、迁移前备份、索引回滚和事务删除。
 ---

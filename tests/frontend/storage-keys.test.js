@@ -15,7 +15,7 @@ const PREFIX = "anamnesis:";
 const LANG_KEY = PREFIX + "lang";
 const THEME_KEY = PREFIX + "theme";
 /* 前端允许使用的全部 storage key；新增 key 必须同步更新这里。 */
-const ALLOWED_KEYS = [LANG_KEY, THEME_KEY, PREFIX + "sidebar-expanded", PREFIX + "delete-operation"];
+const ALLOWED_KEYS = [LANG_KEY, THEME_KEY, PREFIX + "skin", PREFIX + "sidebar-expanded", PREFIX + "delete-operation"];
 
 function setGlobal(name, value) {
   Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
@@ -129,6 +129,7 @@ test("app.js derives every storage key from the shared namespace", () => {
     .map((m) => ns.key(m[1]));
 
   assert.ok(derived.includes(THEME_KEY), "主题 key 应由 STORAGE.key(\"theme\") 派生");
+  assert.ok(derived.includes(PREFIX + "skin"), "皮肤 key 应由 STORAGE.key(\"skin\") 派生");
   for (const key of derived) {
     assert.ok(ALLOWED_KEYS.includes(key), "未登记的 storage key: " + key);
   }

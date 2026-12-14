@@ -40,6 +40,53 @@ def test_config_manager_supports_nested_get_and_default() -> None:
     assert manager.get("missing.path", 123) == 123
 
 
+def test_nested_idle_summary_values_are_normalized_independently() -> None:
+    manager = ConfigManager({
+        "reflection_engine": {
+            "summary_trigger_rounds": 7,
+            "idle_summary": {"enabled": "broken", "idle_minutes": 999999},
+        }
+    })
+
+    assert manager.get("reflection_engine.summary_trigger_rounds") == 7
+    assert manager.get("reflection_engine.idle_summary.enabled") is False
+    assert manager.get("reflection_engine.idle_summary.idle_minutes") == 10080
+
+
+def test_broken_nested_object_and_session_rules_do_not_reset_other_settings() -> None:
+    manager = ConfigManager({
+        "recall_engine": {"top_k": 8},
+        "reflection_engine": {"idle_summary": "broken", "summary_trigger_rounds": 6},
+        "session_policy": {"overrides": [
+            {"session_id": "bad", "settings": {"recall_engine.followup_enabled": True}},
+            {"session_id": "aiocqhttp:GroupMessage:123", "settings": {
+                "recall_engine.followup_enabled": True}},
+        ]},
+    })
+
+    assert manager.get("recall_engine.top_k") == 8
+    assert manager.get("reflection_engine.summary_trigger_rounds") == 6
+    assert manager.get("reflection_engine.idle_summary.enabled") is False
+    assert len(manager.get("session_policy.overrides")) == 1
+
+
+def test_session_config_view_only_applies_exact_allowed_override() -> None:
+    manager = ConfigManager({
+        "recall_engine": {"followup_enabled": False, "top_k": 8},
+        "session_policy": {"overrides": [{
+            "session_id": "aiocqhttp:GroupMessage:123",
+            "settings": {"recall_engine.followup_enabled": True},
+        }]},
+    })
+
+    scoped = manager.for_session("aiocqhttp:GroupMessage:123")
+    other = manager.for_session("aiocqhttp:GroupMessage:456")
+    assert scoped.get("recall_engine.followup_enabled") is True
+    assert other.get("recall_engine.followup_enabled") is False
+    assert scoped.get("recall_engine.top_k") == 8
+    assert manager.get("recall_engine.followup_enabled") is False
+
+
 def test_config_manager_exposes_search_timeout_seconds() -> None:
     manager = ConfigManager(
         {"recall_engine": {"search_timeout_seconds": 12.5}}

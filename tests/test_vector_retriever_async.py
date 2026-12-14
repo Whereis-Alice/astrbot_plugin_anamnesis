@@ -6,11 +6,15 @@ faiss 是 CPU 密集的 C 扩展，逐条 reconstruct 与同步 search 直接跑
 
 from __future__ import annotations
 
+import asyncio
 import threading
 
 import numpy as np
 import pytest
-
+from astrbot_plugin_anamnesis.core.faiss_async_persist import (
+    get_async_persister,
+    install_async_persist,
+)
 from astrbot_plugin_anamnesis.core.retrieval.vector_retriever import VectorRetriever
 
 _VECS = {
@@ -72,16 +76,20 @@ class _FakeIndex:
         return d.astype("float32"), i.astype("int64")
 
 
-def _make_retriever(index, config=None) -> VectorRetriever:
+def _make_retriever(index, config=None, *, persistent=False) -> VectorRetriever:
     class _Storage:
         def __init__(self) -> None:
             self.index = index
+            self.path = "synthetic.index" if persistent else None
 
     class _FaissDB:
         def __init__(self) -> None:
             self.embedding_storage = _Storage()
 
-    return VectorRetriever(_FaissDB(), config)  # type: ignore[arg-type]
+    retriever = VectorRetriever(_FaissDB(), config)  # type: ignore[arg-type]
+    if persistent:
+        install_async_persist(retriever.faiss_db.embedding_storage)
+    return retriever
 
 
 # ── Bug H：批量重建 + to_thread ─────────────────────────────────────────────
@@ -115,6 +123,71 @@ async def test_find_similar_pairs_runs_faiss_off_the_event_loop():
     assert index.reconstruct_threads, "重建未被调用"
     assert all(ident != main_ident for ident in index.search_threads)
     assert all(ident != main_ident for ident in index.reconstruct_threads)
+
+
+@pytest.mark.asyncio
+async def test_find_similar_pairs_uses_persister_bounded_search_pool():
+    index = _FakeIndex()
+    retriever = _make_retriever(index, persistent=True)
+    persister = get_async_persister(retriever.faiss_db.embedding_storage)
+    assert persister is not None
+    try:
+        pairs = await retriever.find_similar_pairs([1, 2, 3], threshold=0.9, k=2)
+        assert {tuple(sorted((a, b))) for a, b, _ in pairs} == {(1, 2)}
+        assert persister._search_executor._max_workers == 2
+        assert all(ident != threading.get_ident() for ident in index.search_threads)
+        assert all(
+            ident != threading.get_ident() for ident in index.reconstruct_threads
+        )
+    finally:
+        await persister.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_find_similar_pairs_waits_for_worker_before_mutation():
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+    index = _FakeIndex()
+    retriever = _make_retriever(index, persistent=True)
+    storage = retriever.faiss_db.embedding_storage
+    persister = get_async_persister(storage)
+    assert persister is not None
+
+    def blocked_similarity_search(index_arg, doc_ids, threshold, k, batch_size):
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(5):
+            raise TimeoutError("test similarity search was not released")
+        return []
+
+    retriever._find_similar_pairs_sync = blocked_similarity_search
+    task = asyncio.create_task(
+        retriever.find_similar_pairs([1, 2, 3], threshold=0.9, k=2)
+    )
+    mutation = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        assert persister._mutation_lock.locked()
+
+        async def mutate():
+            async with persister._mutation_lock:
+                return True
+
+        mutation = asyncio.create_task(mutate())
+        await asyncio.sleep(0.02)
+        assert not mutation.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        assert await asyncio.wait_for(mutation, 2)
+    finally:
+        release.set()
+        if mutation is not None:
+            await asyncio.gather(mutation, return_exceptions=True)
+        await asyncio.gather(task, return_exceptions=True)
+        await persister.aclose()
 
 
 @pytest.mark.asyncio

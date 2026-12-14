@@ -23,6 +23,14 @@ const labels = {
   draft: ["直接填写新正文（可选，跳过模型）", "Direct replacement text (optional)", "Новый текст (необязательно)"],
   execute: ["确认并执行此计划", "Confirm and execute", "Подтвердить и выполнить"],
   rollback: ["回滚修改", "Roll back correction", "Откатить исправление"],
+  mergeRollback: ["撤销合并", "Undo merge", "Отменить объединение"],
+  mergeCancel: ["取消合并", "Cancel merge", "Отменить объединение"],
+  mergeSources: ["来源记忆", "Source memories", "Исходные воспоминания"],
+  mergeResult: ["合并结果", "Merged result", "Результат объединения"],
+  mergeFacts: ["关键事实", "Key facts", "Ключевые факты"],
+  mergeTopics: ["主题", "Topics", "Темы"],
+  mergeProgress: ["来源进度", "Source progress", "Ход обработки источников"],
+  mergeRollbackConfirm: ["撤销会恢复原记忆，并归档新合并记忆。", "Undo restores the original memories and archives the merged memory.", "Отмена восстановит исходные воспоминания и заархивирует объединённую запись."],
   before: ["修改前", "Before", "До"], after: ["修改后", "After", "После"],
   import: ["提交导入任务", "Submit import job", "Создать задачу импорта"],
   files: ["选择文件", "Choose files", "Выбрать файлы"], directory: ["选择文件夹", "Choose folder", "Выбрать папку"],
@@ -54,6 +62,7 @@ const labels = {
   "kind.evaluation": ["检索评测", "Retrieval evaluation", "Оценка поиска"],
   "kind.episode": ["事件整理", "Event summary", "Сводка события"],
   "kind.projection": ["索引同步", "Index synchronization", "Синхронизация индекса"],
+  "kind.selected_merge": ["选中记忆合并", "Selected memory merge", "Объединение выбранных воспоминаний"],
   "status.preparing": ["准备中", "Preparing", "Подготовка"],
   "status.queued": ["排队中", "Queued", "В очереди"],
   "status.running": ["进行中", "Running", "Выполняется"],
@@ -71,6 +80,11 @@ const labels = {
   "status.restored": ["已恢复", "Restored", "Восстановлено"],
   "status.purged": ["已永久销毁", "Permanently purged", "Удалено навсегда"],
   "status.rolled_back": ["已回滚", "Rolled back", "Откачено"],
+  "status.writing": ["正在写入", "Writing", "Запись"],
+  "status.archiving": ["正在归档来源", "Archiving sources", "Архивация источников"],
+  "status.rollback_failed": ["撤销失败", "Undo failed", "Ошибка отмены"],
+  "status.rollback_queued": ["撤销排队中", "Undo queued", "Отмена в очереди"],
+  "status.rollback_running": ["正在撤销", "Undoing", "Отмена"],
   projection: ["待同步索引", "Pending index synchronization", "Ожидающая синхронизация"],
   repair: ["同步一批索引", "Synchronize a batch", "Синхронизировать пакет"],
   confirmPurge: ["将永久删除本次操作仍持有的记忆及恢复快照。", "Permanently delete owned memories and recovery snapshots.", "Навсегда удалить воспоминания и снимки этой операции."],
@@ -179,7 +193,7 @@ export class AdministrationPage {
     this.records = records; this.episodes = episodes; this.render();
     document.getElementById("admin-projection-count").textContent = `${projection.length}${projection.length >= 100 ? "+" : ""}`;
     clearTimeout(this.refreshTimer);
-    if (this.records.some(record => ["preparing", "queued", "running", "executing"].includes(record.status))) this.refreshTimer = setTimeout(() => {
+    if (this.records.some(record => ["preparing", "queued", "rollback_queued", "rollback_running", "running", "writing", "archiving", "restoring", "executing"].includes(record.status))) this.refreshTimer = setTimeout(() => {
       if (this.state.page === "administration" && !this.busy) this.fetch().catch(error => { document.getElementById("admin-feedback").textContent = error.message; });
     }, 5000);
   }
@@ -188,6 +202,8 @@ export class AdministrationPage {
     document.getElementById("admin-records").innerHTML = this.records.map(record => {
       const job = ["import", "evaluation", "episode", "projection"].includes(record.kind);
       let buttons = action("detail", record.id);
+      if (record.kind === "selected_merge" && ["queued", "rollback_queued", "rollback_running", "running", "writing", "archiving", "restoring"].includes(record.status)) buttons += action("cancel-merge", record.id);
+      if (record.kind === "selected_merge" && ["completed", "rollback_failed"].includes(record.status) && !record.expired) buttons += action("rollback-merge", record.id);
       if (record.kind === "delete" && !record.expired && ["completed", "partial", "interrupted"].includes(record.status)) buttons += action("restore", record.id) + action("purge", record.id);
       if (record.kind === "delete" && record.expired && !["queued", "running", "purged", "restored"].includes(record.status)) buttons += action("purge", record.id);
       if (record.kind === "correction" && record.status === "preview" && !record.expired) buttons += action("preview", record.id);
@@ -226,10 +242,37 @@ export class AdministrationPage {
     }));
     element.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
+  async showSelectedMerge(data, status) {
+    const element = document.getElementById("admin-detail");
+    element.hidden = false;
+    const payload = data.payload || {};
+    const result = data.result || {};
+    const members = Array.isArray(payload.members) ? payload.members : [];
+    const old = members.map(member => {
+      const before = member.before || {};
+      const beforeText = typeof before === "string" ? before : before.text || before.content || before.summary || "";
+      return `<article><strong>#${esc(member.memory_id ?? "")}</strong><pre class="admin-prose">${esc(beforeText)}</pre></article>`;
+    }).join("");
+    const after = result.after || {};
+    const summary = payload.summary || after.text || after.content || after.summary || result.summary || "";
+    const facts = payload.key_facts || after.key_facts || result.key_facts || [];
+    const topics = payload.topics || after.topics || result.topics || [];
+    const total = Number(status.total ?? data.total) || members.length;
+    const completed = Number(status.completed ?? data.completed) || 0;
+    const active = ["queued", "rollback_queued", "rollback_running", "running", "executing", "writing", "archiving", "restoring"].includes(status.status);
+    const statusText = status.phase || status.status || data.status;
+    const actions = `${active && status.can_cancel !== false ? `<button type="button" class="btn btn-secondary btn-sm" data-admin-action="cancel-merge" data-operation-id="${esc(data.id)}">${esc(adminText("mergeCancel"))}</button>` : ""}${status.can_rollback ? `<button type="button" class="btn btn-secondary btn-sm" data-admin-action="rollback-merge" data-operation-id="${esc(data.id)}">${esc(adminText("mergeRollback"))}</button>` : ""}`;
+    element.innerHTML = `<h2>${esc(adminText("kind.selected_merge"))}</h2><p>${esc(adminText("status." + statusText))} · ${esc(date(data.created_at))}</p><p>${esc(adminText("mergeProgress"))}: ${esc(completed)}/${esc(total)}</p>${active ? `<progress max="${total || 1}" value="${completed}"></progress>` : ""}<div class="admin-compare"><div><h3>${esc(adminText("mergeSources"))}</h3>${old || "<p>—</p>"}</div><div><h3>${esc(adminText("mergeResult"))}</h3><pre class="admin-prose">${esc(summary)}</pre>${facts.length ? `<h4>${esc(adminText("mergeFacts"))}</h4><ul>${facts.map(item => `<li>${esc(item)}</li>`).join("")}</ul>` : ""}${topics.length ? `<h4>${esc(adminText("mergeTopics"))}</h4><p>${topics.map(esc).join(" · ")}</p>` : ""}${status.error || result.error ? `<p role="alert">${esc(status.error || result.error)}</p>` : ""}</div></div><div class="admin-actions">${actions}</div>`;
+    element.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }
   async action(action, id) {
     if (action === "preview") return this.showPreview(await this.api.get("operations/detail", { operation_id: id }));
     if (action === "detail") {
       const data = await this.api.get("operations/detail", { operation_id: id });
+      if (data.kind === "selected_merge") {
+        const status = await this.api.get("merges/status", { operation_id: id });
+        return this.showSelectedMerge(data, status);
+      }
       if (["delete", "permanent_delete"].includes(data.kind) && ["recoverable", "permanent"].includes(data.payload?.mode)) {
         this.deletion?.track(id);
       }
@@ -243,6 +286,13 @@ export class AdministrationPage {
         body = `<pre class="admin-prose">${esc(JSON.stringify(data.result, null, 2))}</pre>`;
       }
       element.innerHTML = `<h2>${esc(adminText("detail"))}</h2><p>${esc(adminText("kind." + data.kind))} · ${esc(adminText("status." + data.status))} · ${esc(date(data.created_at))}</p>${body}`; return;
+    }
+    if (["cancel-merge", "rollback-merge"].includes(action)) {
+      if (action === "rollback-merge" && !await this.confirm(adminText("mergeRollback"), adminText("mergeRollbackConfirm"))) return;
+      const endpoint = action === "rollback-merge" ? "merges/rollback" : "merges/cancel";
+      await this.api.post(endpoint, { operation_id: id }, { retries: 0 });
+      await this.fetch();
+      return this.action("detail", id);
     }
     if (action === "rebuild") {
       const episode = this.episodes.find(item => item.id === id);

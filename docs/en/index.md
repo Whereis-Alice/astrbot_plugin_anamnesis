@@ -26,7 +26,7 @@ features:
   - title: Time-aware lifecycle
     details: Memory atoms have TTL, decay, access reinforcement, and cleanup behavior.
   - title: Plugin Pages dashboard
-    details: Manage memories, debug recall, inspect graph relationships, and review system status from AstrBot Pages.
+    details: Filter, batch-process, and merge memories; inspect task progress and actual recall traces; and browse graph relationships in AstrBot Pages.
   - title: Data safety
     details: Version backups, pre-migration backups, index rollback, and transactional deletion reduce upgrade risk.
 ---

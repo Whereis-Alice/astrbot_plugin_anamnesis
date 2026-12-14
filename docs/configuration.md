@@ -1,5 +1,7 @@
 # 配置参考
 
+3.8.0 增加短追问、空闲总结、实际召回追踪、Embedding 前缀、精确会话覆盖和可选只读服务。各项默认值与边界见下文；LivingMemory 2.18.0 适配范围见[上游适配说明](/upstream-sync-3.8.0)。
+
 3.5.0 新增画像审核、时间查询与管理工作流配置，默认值和用法见 [3.5.0 更新](/memorix-adaptations-3.5.0)。
 
 3.4.0 新增融合算法、分窗、分步工具和近重复合并开关，详见 [适配说明](/upstream-sync-3.4.0)。dashboard 设置页支持分类搜索与校验保存，重载插件后统一生效。
@@ -71,6 +73,20 @@ Anamnesis 的默认配置已经适合大多数场景。真正需要调整的通�
 
 `extra_user_content` 是最稳妥的默认注入方式。Gemini Provider 下选择 `fake_tool_call` 会自动降级到 `extra_user_content`；DeepSeek V4 thinking 模式现在可以直接使用普通 `fake_tool_call`，旧的 `fake_tool_call_deepseek_v4` 仅作为兼容别名保留，并会自动回退到 `fake_tool_call`。
 
+### 图片描述、短追问与召回追踪
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `recall_engine.image_caption_recall_enabled` | `true` | 当前消息含真实图片时，复用 AstrBot 已放入请求的图片描述补充自动召回查询；不额外调用视觉模型。适配器未提供描述时不产生图片语义查询。 |
+| `recall_engine.followup_enabled` | `false` | 为明确的短承接问题复核上一轮实际注入且仍然有效的少量记忆，不增加模型调用；只在会话、发送者、对话分支、来源作用域和人格均匹配时接续。 |
+| `recall_engine.trace_enabled` | `true` | 有界记录实际召回诊断，供 Dashboard 运行管理页查看；只保留在内存，插件重载后清空。 |
+| `recall_engine.trace_max_entries` | `100` | 内存追踪记录总数上限（10–500）。 |
+| `recall_engine.trace_store_query` | `false` | 允许追踪记录在内存中保留限长查询正文；仅在排查需要时开启。默认只记录长度，不记录查询正文。 |
+| `recall_engine.embedding_query_prefix` | 空 | 仅在 Embedding 模型要求时添加到查询向量输入，例如 `query: `；不改变文档向量。 |
+| `recall_engine.embedding_doc_prefix` | 空 | 添加到新写入的文档向量输入，例如 `passage: `；修改后会触发文档与已启用图谱的向量代际重建。 |
+
+Embedding 前缀只作用于 Anamnesis 发给 Provider 的文本，不会改写聊天内容或数据库原文。设置查询前缀后，已存文档向量仍可复用；更换或补充文档前缀会改变向量语义，需等待启动维护自动检测并重建。确认 `/anam status` 中的索引维护完成后再评估召回结果。
+
 长度预算只裁剪本轮展示，数据库中的原文保持完整，用户档案仍使用独立的 `user_profile.max_injection_chars`。普通文本保留完整边界标记；预算小到容不下说明时跳过注入。伪工具模式保留可解析的 JSON 与准确的结果数量。
 
 3.3.0 的 BM25 会为连续中文段补充相邻双字词，缓解“西湖”与“西湖区”等分词差异。新增、编辑和查询使用同一规则；旧索引若要立即获得此改善，可手动执行 `/anam rebuild-index`。重建会调用 Embedding Provider，请留意耗时和费用。此次上游适配的范围见[更新评估](/upstream-review-2026-10-25)。
@@ -118,6 +134,17 @@ Anamnesis 的默认配置已经适合大多数场景。真正需要调整的通�
 
 ## 总结与生命周期
 
+3.8.0 的 Dashboard「运行管理」页可按完整来源会话提交手动总结任务并查看窗口进度。`/anam summarize [message_count]` 命令仍可在当前会话执行，任务启动后也会报告 Dashboard 进度入口。指定条数会重总结最近 N 条消息。
+
+空闲总结默认关闭。打开后，只对已记录完整机器人回复边界且达到空闲时间、消息数和冷却条件的会话运行；它使用现有 LLM 总结 Provider，不会回补没有安全边界的旧历史。
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `reflection_engine.idle_summary.enabled` | `false` | 启用空闲会话后台总结；会增加 LLM 调用。 |
+| `reflection_engine.idle_summary.idle_minutes` | `30` | 完整机器人回复后至少空闲的分钟数。 |
+| `reflection_engine.idle_summary.min_messages` | `4` | 启动空闲总结所需的最少未总结消息数。 |
+| `reflection_engine.idle_summary.cooldown_minutes` | `60` | 同一会话两次空闲总结之间的最短间隔。 |
+
 | 配置项 | 默认 | 说明 |
 | --- | --- | --- |
 | `reflection_engine.summary_trigger_rounds` | `10` | 达到多少轮对话后触发总结 |
@@ -141,6 +168,28 @@ Anamnesis 的默认配置已经适合大多数场景。真正需要调整的通�
 | `agent_tools.enable_forget_tool` | `false` | 注册 `anamnesis_forget_memory`，仅按当前作用域中的准确记忆 ID 删除；建议先用主动回忆工具获取 ID |
 
 主动写入工具更强，也更需要模型自律。建议先只开启主动回忆，确认效果稳定后再启用主动写入。
+
+## 会话单独设置与跨插件读取
+
+设置页的「常用设置」用于过滤常用项目，「高级配置」支持按类别浏览和搜索所有设置。可用 `session_policy.overrides` 为完整 `unified_msg_origin` 指定有限配置，不支持通配符，也不能改写记忆作用域或授权边界。允许的字段只有图片召回、追问参数和空闲总结参数：
+
+`recall_engine.image_caption_recall_enabled`、`recall_engine.followup_enabled`、`recall_engine.followup_ttl_seconds`、`recall_engine.followup_max_turns`、`recall_engine.followup_max_memories`、`reflection_engine.idle_summary.enabled`、`reflection_engine.idle_summary.idle_minutes`、`reflection_engine.idle_summary.min_messages`、`reflection_engine.idle_summary.cooldown_minutes`。
+
+示例：
+
+```json
+[
+  {
+    "session_id": "aiocqhttp:GroupMessage:123456",
+    "settings": {
+      "recall_engine.followup_enabled": true,
+      "reflection_engine.idle_summary.enabled": false
+    }
+  }
+]
+```
+
+`plugin_service.enabled` 默认 `false`，且只在 AstrBot 4.30.4 或更高版本注册宿主内的 `memory-recall` 只读服务。管理员须在 Dashboard 运行管理页为一个完整来源会话和明确人格签发有期限授权；令牌仅展示一次，可撤销。调用方只能按授权范围读取近期记忆或搜索记忆，没有写入、原文消息或个人档案接口；它不是 HTTP 服务。
 
 ## 用户个人档案（Beta）
 

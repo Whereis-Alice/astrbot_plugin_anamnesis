@@ -5,10 +5,11 @@ config_validator.py - 配置验证模块
 
 import math
 import re
+from copy import deepcopy
 from typing import Any
 
 from astrbot.api import logger
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 
 class SessionManagerConfig(BaseModel):
@@ -42,6 +43,16 @@ class SessionManagerConfig(BaseModel):
 
 class RecallEngineConfig(BaseModel):
     """回忆引擎配置"""
+    image_caption_recall_enabled: bool = True
+    followup_enabled: bool = False
+    followup_ttl_seconds: int = Field(default=180, ge=10, le=3600)
+    followup_max_turns: int = Field(default=2, ge=1, le=5)
+    followup_max_memories: int = Field(default=2, ge=1, le=5)
+    trace_enabled: bool = True
+    trace_max_entries: int = Field(default=100, ge=10, le=500)
+    trace_store_query: bool = False
+    embedding_query_prefix: str = Field(default="", max_length=2000)
+    embedding_doc_prefix: str = Field(default="", max_length=2000)
     temporal_retrieval_enabled: bool = True
     temporal_candidate_limit: int = Field(default=500, ge=50, le=5000)
     temporal_max_range_days: int = Field(default=3660, ge=1, le=36500)
@@ -157,8 +168,20 @@ class FusionStrategyConfig(BaseModel):
     rrf_k: int = Field(default=60, ge=1, le=1000, description="RRF参数k")
 
 
+class IdleSummaryConfig(BaseModel):
+    enabled: bool = False
+    check_interval_seconds: int = Field(default=60, ge=15, le=3600)
+    idle_minutes: int = Field(default=30, ge=1, le=10080)
+    min_messages: int = Field(default=4, ge=2, le=1000)
+    max_sessions_per_scan: int = Field(default=50, ge=1, le=200)
+    max_jobs_per_day: int = Field(default=20, ge=1, le=1000)
+    cooldown_minutes: int = Field(default=60, ge=1, le=10080)
+    max_messages_per_job: int = Field(default=200, ge=2, le=1000)
+
+
 class ReflectionEngineConfig(BaseModel):
     """反思引擎配置"""
+    idle_summary: IdleSummaryConfig = Field(default_factory=IdleSummaryConfig)
 
     summary_trigger_rounds: int = Field(
         default=10, ge=1, le=100, description="触发反思的对话轮次"
@@ -234,6 +257,7 @@ class UserProfileConfig(BaseModel):
 
 
 class MemoryAdministrationConfig(BaseModel):
+    merge_enabled: bool = True
     recovery_enabled: bool = True
     correction_enabled: bool = True
     import_enabled: bool = True
@@ -588,10 +612,66 @@ class IdentitySettingsConfig(BaseModel):
     )
 
 
+SESSION_OVERRIDE_PATHS = {
+    "recall_engine.image_caption_recall_enabled",
+    "recall_engine.followup_enabled",
+    "recall_engine.followup_ttl_seconds",
+    "recall_engine.followup_max_turns",
+    "recall_engine.followup_max_memories",
+    "reflection_engine.idle_summary.enabled",
+    "reflection_engine.idle_summary.idle_minutes",
+    "reflection_engine.idle_summary.min_messages",
+    "reflection_engine.idle_summary.cooldown_minutes",
+}
+
+
+class SessionPolicyConfig(BaseModel):
+    """Explicit full-origin rules; no wildcard identity or scope changes."""
+
+    overrides: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="after")
+    def check_overrides(self):
+        seen = set()
+        for rule in self.overrides:
+            if set(rule) != {"session_id", "settings"}:
+                raise ValueError("会话规则必须包含 session_id 和 settings")
+            origin = rule["session_id"]
+            if not isinstance(origin, str) or not origin.strip() or len(origin) > 512 or origin != origin.strip() or len(origin.split(":")) < 3 or any(c in origin for c in "*?\n\r"):
+                raise ValueError("会话规则需使用完整 unified_msg_origin，不支持通配符")
+            if origin in seen:
+                raise ValueError("会话规则不能重复")
+            seen.add(origin)
+            settings = rule["settings"]
+            if not isinstance(settings, dict) or set(settings) - SESSION_OVERRIDE_PATHS:
+                raise ValueError("会话规则包含不支持的设置")
+            for path, value in settings.items():
+                section, *parts = path.split(".")
+                model = RecallEngineConfig if section == "recall_engine" else ReflectionEngineConfig
+                candidate = model().model_dump()
+                target = candidate
+                for part in parts[:-1]:
+                    target = target[part]
+                target[parts[-1]] = value
+                parsed = model.model_validate(candidate, strict=True).model_dump()
+                target = parsed
+                for part in parts:
+                    target = target[part]
+                if type(value) is not type(target):
+                    raise ValueError("会话设置值类型不正确")
+        return self
+
+
+class PluginServiceConfig(BaseModel):
+    enabled: bool = False
+
+
 class AnamnesisConfig(BaseModel):
     """完整插件配置"""
 
     session_manager: SessionManagerConfig = Field(default_factory=SessionManagerConfig)
+    session_policy: SessionPolicyConfig = Field(default_factory=SessionPolicyConfig)
+    plugin_service: PluginServiceConfig = Field(default_factory=PluginServiceConfig)
     recall_engine: RecallEngineConfig = Field(default_factory=RecallEngineConfig)
     reflection_engine: ReflectionEngineConfig = Field(
         default_factory=ReflectionEngineConfig
@@ -807,46 +887,79 @@ def normalize_config(
         ``{"path": "recall_engine.top_k", "old": 60, "new": 50}``
     """
     section_schema = _build_section_schema()
+    model_schema = AnamnesisConfig.model_json_schema()
+    definitions = model_schema.get("$defs", {})
     corrections: list[dict[str, Any]] = []
     config = dict(raw_config)
-    # 复制各节字典，避免修正副作用直接写回外部原配置（AstrBotConfig）
-    for key in list(config):
-        if isinstance(config[key], dict):
-            config[key] = dict(config[key])
 
-    for section_name, section_meta in config.items():
-        fields_meta = section_schema.get(section_name)
-        if fields_meta is None:
-            continue  # 非模型节（如 bot_language）不在修正范围内
-        if not isinstance(section_meta, dict):
-            default_section = get_default_config().get(section_name, {})
-            config[section_name] = default_section
-            corrections.append(
-                {
-                    "path": section_name,
-                    "old": section_meta,
-                    "new": default_section,
-                    "reason": "结构无效，已重置为默认配置",
-                }
-            )
-            continue
+    def resolve_schema(field_meta: dict[str, Any]) -> dict[str, Any]:
+        ref = field_meta.get("$ref")
+        if isinstance(ref, str):
+            return definitions.get(ref.rsplit("/", 1)[-1], {})
+        for key in ("anyOf", "allOf"):
+            choices = field_meta.get(key)
+            if isinstance(choices, list):
+                for choice in choices:
+                    if isinstance(choice, dict) and choice.get("type") == "object":
+                        return resolve_schema(choice)
+        return field_meta
 
-        for field_name, field_meta in fields_meta.items():
-            if field_name not in section_meta:
+    def record(path: str, old: Any, new: Any, reason: str) -> None:
+        corrections.append({"path": path, "old": old, "new": new, "reason": reason})
+
+    def normalize_fields(value: dict[str, Any], fields: dict[str, Any], defaults: dict[str, Any], prefix: str) -> None:
+        for field_name, raw_value in list(value.items()):
+            field_meta = fields.get(field_name)
+            if not isinstance(field_meta, dict):
                 continue
-            field_type = field_meta.get("type")
-            raw_value = section_meta[field_name]
-            new_value: Any = raw_value
-            changed = False
+            path = f"{prefix}.{field_name}" if prefix else field_name
+            resolved = resolve_schema(field_meta)
+            nested_fields = resolved.get("properties")
+            if isinstance(nested_fields, dict):
+                if not isinstance(raw_value, dict):
+                    replacement = deepcopy(defaults.get(field_name, {}))
+                    value[field_name] = replacement
+                    record(path, raw_value, replacement, "结构无效，已重置为默认配置")
+                    continue
+                replacement = dict(raw_value)
+                value[field_name] = replacement
+                normalize_fields(replacement, nested_fields, defaults.get(field_name, {}), path)
+                continue
 
+            # New session overrides are a list of security-sensitive, exact-origin
+            # rules. Drop a malformed entry without losing unrelated plugin config.
+            if path == "session_policy.overrides":
+                if not isinstance(raw_value, list):
+                    value[field_name] = []
+                    record(path, raw_value, [], "结构无效，已重置为空列表")
+                    continue
+                valid = []
+                seen_origins = set()
+                for item in raw_value[:200]:
+                    try:
+                        parsed = SessionPolicyConfig(overrides=[item]).model_dump()["overrides"][0]
+                        if parsed["session_id"] in seen_origins:
+                            raise ValueError("duplicate session origin")
+                    except (ValidationError, ValueError, TypeError):
+                        continue
+                    else:
+                        valid.append(parsed)
+                        seen_origins.add(parsed["session_id"])
+                if len(valid) != len(raw_value):
+                    value[field_name] = valid
+                    record(path, raw_value, valid, "会话规则无效、重复或超限，已忽略对应项")
+                continue
+
+            field_type = resolved.get("type")
+            new_value = raw_value
+            changed = False
             if field_type in ("integer", "number"):
-                new_value, changed = _force_number(raw_value, field_meta)
+                new_value, changed = _force_number(raw_value, resolved)
                 if new_value is None:
-                    new_value = field_meta.get("default")
+                    new_value = resolved.get("default", defaults.get(field_name))
                     changed = True
                 if new_value is not None:
-                    minimum = field_meta.get("minimum")
-                    maximum = field_meta.get("maximum")
+                    minimum, maximum = resolved.get("minimum"), resolved.get("maximum")
                     if minimum is not None and new_value < minimum:
                         new_value, changed = minimum, True
                     if maximum is not None and new_value > maximum:
@@ -854,39 +967,41 @@ def normalize_config(
             elif field_type == "boolean":
                 new_value, changed = _force_bool(raw_value)
                 if new_value is None:
-                    new_value = field_meta.get("default")
+                    new_value = resolved.get("default", defaults.get(field_name))
                     changed = True
             elif field_type == "string":
-                pattern = field_meta.get("pattern")
-                if not isinstance(raw_value, str) or (
-                    pattern is not None and not re.fullmatch(pattern, raw_value)
-                ):
-                    new_value = field_meta.get("default")
+                if not isinstance(raw_value, str):
+                    new_value = resolved.get("default", defaults.get(field_name, ""))
                     changed = True
+                else:
+                    pattern = resolved.get("pattern")
+                    if pattern is not None and not re.fullmatch(pattern, raw_value):
+                        new_value = resolved.get("default", defaults.get(field_name, ""))
+                        changed = True
+                    maximum = resolved.get("maxLength")
+                    if not changed and maximum is not None and len(raw_value) > maximum:
+                        new_value, changed = raw_value[:maximum], True
+            elif field_type == "array" and not isinstance(raw_value, list):
+                new_value = deepcopy(resolved.get("default", defaults.get(field_name, [])))
+                changed = True
 
-            if not changed:
-                continue
-            if new_value is not None:
-                section_meta[field_name] = new_value
-                corrections.append(
-                    {
-                        "path": f"{section_name}.{field_name}",
-                        "old": raw_value,
-                        "new": new_value,
-                        "reason": "超出允许范围或类型无效，已自动修正",
-                    }
-                )
-            else:
-                # 无默认值可回退时移除该值，让 Pydantic 填充默认值
-                section_meta.pop(field_name, None)
-                corrections.append(
-                    {
-                        "path": f"{section_name}.{field_name}",
-                        "old": raw_value,
-                        "new": None,
-                        "reason": "值无效且无默认值，已移除",
-                    }
-                )
+            if changed:
+                value[field_name] = new_value
+                record(path, raw_value, new_value, "超出允许范围或类型无效，已自动修正")
+
+    defaults_all = get_default_config()
+    for section_name, section_meta in list(config.items()):
+        fields_meta = section_schema.get(section_name)
+        if fields_meta is None:
+            continue  # 非模型节（如 bot_language）不在修正范围内
+        if not isinstance(section_meta, dict):
+            default_section = deepcopy(defaults_all.get(section_name, {}))
+            config[section_name] = default_section
+            record(section_name, section_meta, default_section, "结构无效，已重置为默认配置")
+            continue
+        section_copy = dict(section_meta)
+        config[section_name] = section_copy
+        normalize_fields(section_copy, fields_meta, defaults_all.get(section_name, {}), section_name)
 
     return config, corrections
 

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html data-skin="archive">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -35,6 +35,7 @@
             <i data-lucide="chart-no-axes-combined" aria-hidden="true"></i>
             <span data-i18n="nav.system">System</span>
           </button>
+          <button class="nav-item" data-page="runtime" data-i18n-aria="nav.runtime"><i data-lucide="chart-no-axes-combined" aria-hidden="true"></i><span data-i18n="nav.runtime">运行管理</span></button>
           <button class="nav-item" data-page="prompts" data-i18n-aria="nav.prompts">
             <i data-lucide="braces" aria-hidden="true"></i>
             <span data-i18n="nav.prompts">Prompts</span>
@@ -72,6 +73,7 @@
             <span id="workbench-page-title" data-i18n="nav.graph">Knowledge Graph</span>
           </div>
           <div class="workbench-controls">
+            <label class="skin-picker" data-focus-hide><span class="sr-only" data-i18n="skin.label">界面皮肤</span><select id="skin-select" class="select" data-i18n-aria="skin.label" aria-label="界面皮肤"><option value="archive" data-i18n="skin.archive">档案馆</option><option value="studio" data-i18n="skin.studio">清爽工作室</option></select></label>
             <button type="button" class="workspace-control" id="theme-toggle" data-i18n-aria="header.theme" data-i18n-title="header.theme" aria-label="Theme" title="Theme" data-focus-hide>
               <i data-lucide="moon" id="theme-icon-dark" aria-hidden="true"></i>
               <i data-lucide="sun" id="theme-icon-light" class="hidden" aria-hidden="true"></i>
@@ -96,6 +98,7 @@
           </details>
         </div>
         <section class="page" id="page-administration"><header class="page-header module-toolbar"><div class="page-heading"><span class="page-title" data-i18n="nav.administration">管理工作台</span></div><button id="administration-refresh" class="btn btn-secondary btn-sm" type="button" data-i18n="common.refresh">刷新</button></header><div class="page-body" id="administration-content"></div></section>
+        <section class="page" id="page-runtime"><header class="page-header module-toolbar"><div class="page-heading"><span class="page-title" data-i18n="nav.runtime">运行管理</span></div><button id="runtime-refresh" class="btn btn-secondary btn-sm" type="button" data-i18n="common.refresh">刷新</button></header><div class="page-body" id="runtime-content"></div></section>
 
         <!-- Page: Graph -->
         <section class="page active" id="page-graph">
@@ -215,6 +218,7 @@
                 <i data-lucide="pencil" aria-hidden="true"></i>
                 <span id="mem-batch-edit-label" data-i18n="batchEdit.button">Batch edit</span>
               </button>
+              <button type="button" class="btn btn-sm btn-secondary" id="mem-merge-btn" disabled data-i18n="merge.button">合并选中记忆</button>
                 </div>
               </details>
               <div class="memory-selection" id="mem-selection" data-focus-hide hidden>
@@ -225,6 +229,7 @@
                 <button type="button" class="btn btn-sm btn-ghost" id="mem-clear-selection" data-i18n="delete.clearSelection">Clear selection</button>
               </div>
             </div>
+            <div id="mem-merge-progress" class="memory-merge-progress runtime-card" hidden></div>
             <div class="table-container">
               <div class="table-scroll" id="memories-scroll">
               <table class="data-table" id="memories-table">

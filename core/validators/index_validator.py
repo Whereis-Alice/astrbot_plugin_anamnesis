@@ -62,6 +62,11 @@ class IndexValidator(IndexValidatorRebuildMixin):
 
     def get_provider_fingerprint(self) -> str:
         provider = getattr(self.faiss_db, "embedding_provider", None)
+        from ..embedding_adapter import PrefixEmbeddingProvider
+        document_prefix = ""
+        if isinstance(provider, PrefixEmbeddingProvider):
+            document_prefix = provider.document_prefix
+            provider = provider.wrapped_provider
         provider_config = getattr(provider, "provider_config", {}) or {}
         if not isinstance(provider_config, dict):
             provider_config = {}
@@ -103,6 +108,8 @@ class IndexValidator(IndexValidatorRebuildMixin):
             "dimensions_mode": provider_config.get("embedding_dimensions_mode"),
             "input_type": provider_config.get("input_type"),
         }
+        if document_prefix:
+            payload["document_prefix"] = document_prefix
         encoded = json.dumps(
             payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")
@@ -127,6 +134,12 @@ class IndexValidator(IndexValidatorRebuildMixin):
             )
             row = await cursor.fetchone()
             if row is None:
+                from ..embedding_adapter import PrefixEmbeddingProvider
+                provider = getattr(self.faiss_db, "embedding_provider", None)
+                if isinstance(provider, PrefixEmbeddingProvider) and provider.document_prefix:
+                    # Legacy vectors were embedded without a document prefix.
+                    # Do not adopt them under the new semantic fingerprint.
+                    return True
                 await db.execute(
                     """
                     INSERT INTO migration_status(key, value, updated_at)

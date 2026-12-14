@@ -481,6 +481,26 @@ async def _aliased_entry_count(db_path: Path, memory_id: int, owner_id: int) -> 
     )
 
 
+async def _foreign_edge_owner_count(db_path: Path) -> int:
+    return await _count(
+        db_path,
+        "SELECT COUNT(*) FROM graph_entries e"
+        " JOIN graph_edges g ON e.edge_id = g.id"
+        " WHERE e.source_memory_id != g.source_memory_id",
+    )
+
+
+async def _owned_shared_edge_count(db_path: Path, memory_id: int) -> int:
+    return await _count(
+        db_path,
+        "SELECT COUNT(*) FROM graph_entries e"
+        " JOIN graph_edges g ON e.edge_id = g.id"
+        " WHERE e.source_memory_id = ? AND g.source_memory_id = ?"
+        " AND g.relation_type = 'co_occurs_with'",
+        (memory_id, memory_id),
+    )
+
+
 @pytest.mark.asyncio
 async def test_delete_memory_keeps_edges_still_referenced_by_other_memories(
     tmp_path: Path,
@@ -505,6 +525,8 @@ async def test_delete_memory_keeps_edges_still_referenced_by_other_memories(
     # 记忆 1 独占的 5 条边被回收，3 条被记忆 2 引用的共享边必须留下。
     assert stats["graph_edges"] == _TWO_MEMORY_EDGES - 5
     assert stats["graph_entries"] == _SINGLE_FACT_ENTRIES
+    assert await _owned_shared_edge_count(db_path, 2) == _SHARED_EDGES
+    assert await _foreign_edge_owner_count(db_path) == 0
 
 
 @pytest.mark.asyncio
@@ -527,42 +549,117 @@ async def test_batch_delete_memories_keeps_shared_edges(tmp_path: Path):
     # 记忆 3 的 5 条独占边 + 它仍在引用的 3 条共享边。
     assert stats["graph_edges"] == 8
     assert stats["graph_entries"] == _SINGLE_FACT_ENTRIES
+    assert await _owned_shared_edge_count(db_path, 3) == _SHARED_EDGES
+    assert await _foreign_edge_owner_count(db_path) == 0
 
 
 @pytest.mark.asyncio
 async def test_prune_orphans_never_cascades_live_entries(tmp_path: Path):
-    """被保护的残留边要等最后一个引用者消失才回收，且回收时不能牵连活条目。"""
+    """删除会重归属共享边；孤儿清理不会级联删除仍被引用的条目。"""
     db_path = tmp_path / "prune_no_cascade.db"
     store = await _open_store(tmp_path, "prune_no_cascade.db")
     await _seed_memory(store, 1, facts=["结论甲"])
     await _seed_memory(store, 2, facts=["结论乙"])
     await store.delete_memory(1)
 
-    # 此时 3 条共享边的 source_memory_id 指向已删记忆，但仍被记忆 2 引用。
+    # 共享边已分别归属给记忆 2，清理不应再看到错误 owner 或活引用。
     first_pass = await store.prune_orphans()
 
     assert first_pass["success"] is True
     assert first_pass["deleted"]["edges_without_entries"] == 0
     assert first_pass["total"] == 0
     assert await _entry_count(db_path, 2) == _SINGLE_FACT_ENTRIES
+    assert await _owned_shared_edge_count(db_path, 2) == _SHARED_EDGES
+    assert await _foreign_edge_owner_count(db_path) == 0
 
-    # 最后一个引用者也删掉之后，残留边与随之孤立的节点才应该被收走。
+    # 最后一个引用者也删掉后，边和节点在事务内一并回收。
     await store.delete_memory(2)
     stranded = await store.get_memory_entry_stats()
     assert stranded["graph_entries"] == 0
-    assert stranded["graph_edges"] == _SHARED_EDGES
-    assert stranded["graph_nodes"] == 3
+    assert stranded == {"graph_nodes": 0, "graph_edges": 0, "graph_entries": 0}
 
     second_pass = await store.prune_orphans()
 
     assert second_pass["success"] is True
-    assert second_pass["deleted"]["edges_without_entries"] == _SHARED_EDGES
-    assert second_pass["deleted"]["nodes"] == 3
+    assert second_pass["deleted"]["edges_without_entries"] == 0
+    assert second_pass["deleted"]["nodes"] == 0
     assert await store.get_memory_entry_stats() == {
         "graph_nodes": 0,
         "graph_edges": 0,
         "graph_entries": 0,
     }
+
+
+@pytest.mark.asyncio
+async def test_rehomed_edges_survive_owner_reupsert_and_later_delete(tmp_path: Path):
+    db_path = tmp_path / "shared_edges_reupsert.db"
+    store = await _open_store(tmp_path, "shared_edges_reupsert.db")
+    await _seed_memory(store, 1, facts=["结论甲"])
+    await _seed_memory(store, 2, facts=["结论乙"])
+
+    await store.delete_memory(1)
+    assert await _owned_shared_edge_count(db_path, 2) == _SHARED_EDGES
+    assert await _foreign_edge_owner_count(db_path) == 0
+
+    # Re-extraction of the surviving owner must reuse its owner-specific keys.
+    await _seed_memory(store, 2, facts=["结论乙"])
+    assert await _entry_count(db_path, 2) == _SINGLE_FACT_ENTRIES
+    assert await _owned_shared_edge_count(db_path, 2) == _SHARED_EDGES
+    assert await _foreign_edge_owner_count(db_path) == 0
+    assert (await store.get_memory_entry_stats())["graph_edges"] == 8
+
+    await store.delete_memory(2)
+    assert await store.get_memory_entry_stats() == {
+        "graph_nodes": 0,
+        "graph_edges": 0,
+        "graph_entries": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_legacy_stale_edge_owner_rehomes_to_live_source_and_reclaims_old_row(
+    tmp_path: Path,
+):
+    """An older deletion may leave edges owned by a memory with no entries."""
+    db_path = tmp_path / "legacy_stale_edge_owner.db"
+    store = await _open_store(tmp_path, "legacy_stale_edge_owner.db")
+    await _seed_memory(store, 1, facts=["结论甲"])
+    await _seed_memory(store, 2, facts=["结论乙"])
+    await _seed_memory(store, 3, facts=["结论丙"])
+
+    # Recreate the old state: owner 1's entries were deleted without rehoming
+    # its semantic rows, while memories 2 and 3 still point at those rows.
+    async with aiosqlite.connect(str(db_path)) as db:
+        await db.execute(
+            "DELETE FROM livingmemory_graph_entries_fts WHERE entry_id IN "
+            "(SELECT id FROM graph_entries WHERE source_memory_id = 1)"
+        )
+        await db.execute("DELETE FROM graph_entry_nodes WHERE entry_id IN "
+                         "(SELECT id FROM graph_entries WHERE source_memory_id = 1)")
+        await db.execute("DELETE FROM graph_entries WHERE source_memory_id = 1")
+        await db.commit()
+
+    assert await _aliased_entry_count(db_path, 3, 1) == _SHARED_EDGES
+    # Deleting the stale owner again must still discover its edge rows even
+    # though that legacy source no longer has any graph_entries.
+    await store.delete_memory(1)
+    assert await _entry_count(db_path, 2) == _SINGLE_FACT_ENTRIES
+    assert await _entry_count(db_path, 3) == _SINGLE_FACT_ENTRIES
+    assert await _owned_shared_edge_count(db_path, 2) == _SHARED_EDGES
+    assert await _owned_shared_edge_count(db_path, 3) == _SHARED_EDGES
+    assert await _foreign_edge_owner_count(db_path) == 0
+
+    await store.delete_memory(2)
+
+    assert await _entry_count(db_path, 3) == _SINGLE_FACT_ENTRIES
+    assert await _owned_shared_edge_count(db_path, 3) == _SHARED_EDGES
+    assert await _aliased_entry_count(db_path, 3, 1) == 0
+    assert await _foreign_edge_owner_count(db_path) == 0
+    assert await _count(
+        db_path,
+        "SELECT COUNT(*) FROM graph_edges WHERE source_memory_id = 1 "
+        "AND relation_type = 'co_occurs_with'",
+    ) == 0
 
 
 # --------------------------------------------------------------------------

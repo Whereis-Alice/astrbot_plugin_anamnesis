@@ -173,6 +173,9 @@ class HybridRetriever:
         k: int = 10,
         session_id: str | None = None,
         persona_id: str | None = None,
+        *,
+        source_session_id: str | None = None,
+        allow_rerank: bool = True,
     ) -> list[HybridResult]:
         """
         执行混合检索
@@ -206,6 +209,17 @@ class HybridRetriever:
                 ),
             )
 
+        if source_session_id is not None:
+            def matches_source(result):
+                metadata = result.metadata if isinstance(result.metadata, dict) else {}
+                source = metadata.get("source_session_id", metadata.get("session_id"))
+                return source == source_session_id
+
+            # Apply the narrower grant boundary before any candidate text can be
+            # sent to an external reranker.
+            bm25_results = [result for result in bm25_results if matches_source(result)]
+            vector_results = [result for result in vector_results if matches_source(result)]
+
         # 2. 处理退化情况
         if bm25_error and vector_error:
             return []
@@ -238,7 +252,7 @@ class HybridRetriever:
 
         # 启用重排序时多保留候选，让 Rerank 模型在更大候选池里挑出真正相关的 top_k
         rerank_active = (
-            self.rerank_enabled and self.rerank_provider_resolver is not None
+            allow_rerank and self.rerank_enabled and self.rerank_provider_resolver is not None
         )
         fuse_top_k = self.rerank_candidates if rerank_active else k
 

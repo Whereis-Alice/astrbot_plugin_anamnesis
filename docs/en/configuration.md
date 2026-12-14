@@ -1,5 +1,7 @@
 # Configuration
 
+Version 3.8.0 adds optional follow-up continuity and idle summaries, actual-recall traces, Embedding prefixes, exact-session overrides, and an optional read service. Defaults and limits are listed below; see the [upstream adaptation note](/en/upstream-sync-3.8.0) for the LivingMemory 2.18.0 review.
+
 See [3.4.0 adaptations](/en/upstream-sync-3.4.0) for fusion, time windows, agentic tools and deduplication switches. The dashboard settings page supports search and validated persistence; reload the plugin to apply saved values together.
 
 Anamnesis defaults work for most users. The settings you usually need to touch are model providers, recall size, memory isolation, graph retrieval, backup, and cleanup.
@@ -69,6 +71,20 @@ Automatic recall waits up to 5 seconds by default so a slow Embedding provider, 
 
 `extra_user_content` is the safest default. Gemini providers automatically fall back from `fake_tool_call` to `extra_user_content`. DeepSeek V4 thinking mode can now use normal `fake_tool_call` on recent AstrBot versions; the legacy `fake_tool_call_deepseek_v4` option is kept only as a compatibility alias and automatically falls back to `fake_tool_call`.
 
+### Image descriptions, follow-ups, and recall traces
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `recall_engine.image_caption_recall_enabled` | `true` | When the current message contains an actual image, reuse its description already attached by AstrBot to supplement automatic recall. No vision-model call is added. If the adapter provides no caption, no image query is formed. |
+| `recall_engine.followup_enabled` | `false` | Recheck a small number of still-valid memories actually injected in the previous turn for clear short continuations, without another model call. Reuse requires a matching session, sender, conversation branch, source scope, and persona. |
+| `recall_engine.trace_enabled` | `true` | Keep bounded actual-recall diagnostics for the Dashboard Runtime page. Records stay in memory and are cleared on plugin reload. |
+| `recall_engine.trace_max_entries` | `100` | Maximum number of in-memory trace entries (10–500). |
+| `recall_engine.trace_store_query` | `false` | Allow a length-limited query body in in-memory traces for troubleshooting. Leave off to record query length only. |
+| `recall_engine.embedding_query_prefix` | empty | Prefix query-vector inputs only when required by the Embedding model, e.g. `query: `. Existing document vectors are unchanged. |
+| `recall_engine.embedding_doc_prefix` | empty | Prefix new document-vector inputs, e.g. `passage: `. Changing it triggers vector-generation rebuilding for documents and the enabled graph route. |
+
+Prefixes affect only text sent to the provider; they do not change chat content or stored memory text. A query-prefix change can reuse stored document vectors. A document-prefix change alters vector semantics, so wait for automatic startup maintenance and confirm index maintenance has completed in `/anam status` before evaluating recall.
+
 Budgets shorten only the current display; stored memories remain complete. User profiles use the separate `user_profile.max_injection_chars` limit. Plain-text injection preserves complete boundary markers and is skipped if the budget cannot fit its framing. Fake-tool mode preserves valid JSON and an accurate result count.
 
 In 3.3.0, BM25 adds adjacent character pairs inside continuous Chinese segments to reduce segmentation mismatches such as “西湖” versus “西湖区”. Insert, edit, and query paths use the same rule. Run `/anam rebuild-index` to apply it immediately to old indexes; rebuilding calls the Embedding Provider and may take time and incur charges. See the [upstream review](/en/upstream-review-2026-10-25) for this update's scope.
@@ -116,6 +132,17 @@ For attributions that older builds already wrote incorrectly, use `/anam identit
 
 ## Reflection and lifecycle
 
+The Dashboard Runtime page can start a manual summary for an exact source session and show progress by window. `/anam summarize [message_count]` still starts a task in the current session and reports where to follow its progress. A message count re-summarizes the latest N messages.
+
+Idle summaries are off by default. When enabled, they process only sessions with a recorded complete assistant-reply boundary that meet the idle, message-count, and cooldown conditions. They use the existing LLM summarization provider and do not backfill old history without a safe boundary.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `reflection_engine.idle_summary.enabled` | `false` | Enable background summaries for idle sessions. This adds LLM calls. |
+| `reflection_engine.idle_summary.idle_minutes` | `30` | Minimum idle time after a complete assistant reply. |
+| `reflection_engine.idle_summary.min_messages` | `4` | Minimum number of unsummarized messages before an idle task starts. |
+| `reflection_engine.idle_summary.cooldown_minutes` | `60` | Minimum time between idle summaries for one session. |
+
 | Key | Default | Description |
 | --- | --- | --- |
 | `reflection_engine.summary_trigger_rounds` | `10` | Number of conversation rounds before summarization |
@@ -139,6 +166,28 @@ Retained source is written only to the SQLite `memory_sources` table, not to vec
 | `agent_tools.enable_forget_tool` | `false` | Registers `anamnesis_forget_memory` for exact-ID deletion in the current scope |
 
 The write tool is powerful and depends on model discipline. Start with active recall, then enable active writes after observing stable behavior.
+
+## Per-session settings and cross-plugin reads
+
+The Settings page's Common settings filter highlights frequently used options; Advanced settings supports category browsing and search across the full configuration. `session_policy.overrides` can override a limited set of settings for an exact `unified_msg_origin`. Wildcards are not supported, and these rules cannot change memory scopes or access boundaries. Allowed paths are limited to image recall, follow-up values, and idle-summary values:
+
+`recall_engine.image_caption_recall_enabled`, `recall_engine.followup_enabled`, `recall_engine.followup_ttl_seconds`, `recall_engine.followup_max_turns`, `recall_engine.followup_max_memories`, `reflection_engine.idle_summary.enabled`, `reflection_engine.idle_summary.idle_minutes`, `reflection_engine.idle_summary.min_messages`, and `reflection_engine.idle_summary.cooldown_minutes`.
+
+Example:
+
+```json
+[
+  {
+    "session_id": "aiocqhttp:GroupMessage:123456",
+    "settings": {
+      "recall_engine.followup_enabled": true,
+      "reflection_engine.idle_summary.enabled": false
+    }
+  }
+]
+```
+
+`plugin_service.enabled` defaults to `false` and registers the host `memory-recall` read service only on AstrBot 4.30.4 or later. An administrator must issue a time-limited grant for one exact source session and explicit persona in the Dashboard Runtime page; the token is shown once and can be revoked. Callers can read recent memories or search within that grant. There are no write, raw-message, or user-profile APIs, and this is not an HTTP service.
 
 ## User profiles (Beta)
 

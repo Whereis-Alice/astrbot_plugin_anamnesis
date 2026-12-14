@@ -239,6 +239,42 @@
       "temporal_timezone": {
         "description": "Time query timezone (empty uses host settings)",
         "hint": "Time query timezone (empty uses host settings)"
+      },
+      "image_caption_recall_enabled": {
+        "description": "Use Image Captions for Recall",
+        "hint": "Reuse captions AstrBot already generated for real images. No additional vision model calls are made."
+      },
+      "followup_enabled": {
+        "description": "Continue Memory for Short Follow Ups",
+        "hint": "For questions such as “What happened next?”, reuse still valid memories from the prior turn, isolated by origin, sender, branch and persona."
+      },
+      "followup_ttl_seconds": {
+        "description": "Follow Up Window (seconds)"
+      },
+      "followup_max_turns": {
+        "description": "Maximum Follow Up Turns"
+      },
+      "followup_max_memories": {
+        "description": "Maximum Follow Up Memories"
+      },
+      "trace_enabled": {
+        "description": "Record Actual Recall Traces",
+        "hint": "Keep bounded diagnostics in memory without writing them to disk. View them on the recall debug page."
+      },
+      "trace_max_entries": {
+        "description": "Maximum Recall Trace Entries"
+      },
+      "trace_store_query": {
+        "description": "Store Query Text in Traces",
+        "hint": "When enabled, diagnostics include limited query text. When disabled, only the character count is kept."
+      },
+      "embedding_query_prefix": {
+        "description": "Embedding Query Prefix",
+        "hint": "Use only when the model requires a format such as query:. This changes vector input only."
+      },
+      "embedding_doc_prefix": {
+        "description": "Embedding Document Prefix",
+        "hint": "Use only when the model requires a format such as passage:. Changing this rebuilds main and graph vectors and makes Embedding calls."
       }
     },
     "importance_decay": {
@@ -337,6 +373,35 @@
       "dedup_similarity_threshold": {
         "description": "Duplicate text threshold",
         "hint": "Default: 0.97. Range: 0.9–1."
+      },
+      "idle_summary": {
+        "description": "Idle Conversation Summaries",
+        "enabled": {
+          "description": "Enable Idle Summaries",
+          "hint": "Summarize unprocessed conversation after a complete reply and the configured idle period."
+        },
+        "idle_minutes": {
+          "description": "Idle Period Before Summary (minutes)"
+        },
+        "min_messages": {
+          "description": "Minimum Unsummarized Messages"
+        },
+        "check_interval_seconds": {
+          "description": "Idle Scan Interval (seconds)"
+        },
+        "max_sessions_per_scan": {
+          "description": "Sessions Checked Per Scan"
+        },
+        "max_jobs_per_day": {
+          "description": "Daily Automatic Summary Limit",
+          "hint": "The persistent budget follows the AstrBot timezone. Manual summaries do not use this budget."
+        },
+        "cooldown_minutes": {
+          "description": "Per Session Summary Cooldown (minutes)"
+        },
+        "max_messages_per_job": {
+          "description": "Maximum Messages Per Job"
+        }
       }
     },
     "user_profile": {
@@ -856,6 +921,10 @@
       "max_storage_mib": {
         "description": "Administration logs, jobs, snapshots and events capacity (MiB)",
         "hint": "Clean completed records when full; retained recovery data is not silently discarded."
+      },
+      "merge_enabled": {
+        "description": "Enable Selected Memory Merge",
+        "hint": "Review a preview before execution. Original memories are archived and the operation can be rolled back."
       }
     },
     "episodic_memory": {
@@ -879,6 +948,20 @@
       "max_injection_chars": {
         "description": "Event injection character budget",
         "hint": "Event injection character budget"
+      }
+    },
+    "session_policy": {
+      "description": "Per Conversation Overrides",
+      "overrides": {
+        "description": "Conversation Specific Settings",
+        "hint": "JSON array of rules with session_id (full origin ID) and settings (setting path to value). Only selected image recall, follow up and idle summary options are allowed. Wildcards are not supported."
+      }
+    },
+    "plugin_service": {
+      "description": "Cross Plugin Read Only Service",
+      "enabled": {
+        "description": "Enable Cross Plugin Read Only Service",
+        "hint": "Requires AstrBot 4.30.4 or later and a plugin reload. Each caller still needs an administrator issued, revocable grant for an exact conversation."
       }
     }
   }

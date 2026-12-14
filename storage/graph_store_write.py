@@ -5,9 +5,11 @@ GraphStore 的 GraphStoreWriteMixin 拆分模块
 from __future__ import annotations
 
 import asyncio
+import math
+from typing import Any
 
 import aiosqlite
-from typing import Any
+
 from ..core.models.graph_models import GraphEdge, GraphEntry, GraphNode
 
 
@@ -641,6 +643,9 @@ class GraphStoreWriteMixin:
             candidate_node_ids = await self._collect_node_refs(
                 db, entry_ids, [int(source_memory_id)]
             )
+            affected_edge_ids = await self._rehome_shared_edge_refs(
+                db, [int(source_memory_id)]
+            )
 
             for entry_batch in self._chunked(entry_ids, self._SQLITE_BATCH_SIZE):
                 placeholders = ",".join("?" * len(entry_batch))
@@ -671,6 +676,7 @@ class GraphStoreWriteMixin:
                 """,
                 (source_memory_id,),
             )
+            await self._delete_unreferenced_edges(db, affected_edge_ids)
             await self._delete_orphan_nodes(db, candidate_node_ids)
             await db.commit()
         return vector_doc_ids
@@ -685,6 +691,9 @@ class GraphStoreWriteMixin:
 
         normalized_ids = sorted({int(item) for item in source_memory_ids})
         async with self._connect() as db:
+            affected_edge_ids = await self._rehome_shared_edge_refs(
+                db, normalized_ids
+            )
             candidate_node_ids: set[int] = set()
             for batch in self._chunked(normalized_ids, self._SQLITE_BATCH_SIZE):
                 memory_placeholders = ",".join("?" * len(batch))
@@ -744,9 +753,155 @@ class GraphStoreWriteMixin:
                     batch,
                 )
 
+            await self._delete_unreferenced_edges(db, affected_edge_ids)
             await self._delete_orphan_nodes(db, candidate_node_ids)
             await db.commit()
         return result
+
+    async def _rehome_shared_edge_refs(
+        self, db: aiosqlite.Connection, source_memory_ids: list[int]
+    ) -> list[int]:
+        """Give surviving memories their own edge rows before owner deletion.
+
+        Semantic edges may currently be shared by entries from several source
+        memories.  Edge rows are still owned by the first memory that created
+        them; when that owner goes away, clone the edge for each surviving
+        owner and repoint its entries before deleting the original row.
+        """
+        deleting = {int(memory_id) for memory_id in source_memory_ids}
+        if not deleting:
+            return []
+        affected: set[int] = set()
+        for batch in self._chunked(sorted(deleting), self._SQLITE_BATCH_SIZE):
+            placeholders = ",".join("?" * len(batch))
+            cursor = await db.execute(
+                "SELECT edge_id FROM graph_entries "
+                f"WHERE source_memory_id IN ({placeholders}) AND edge_id IS NOT NULL "
+                "UNION SELECT id FROM graph_edges "
+                f"WHERE source_memory_id IN ({placeholders})",
+                (*batch, *batch),
+            )
+            affected.update(int(row[0]) for row in await cursor.fetchall())
+
+        if not affected:
+            return []
+        affected_ids = sorted(affected)
+        for edge_id in affected_ids:
+            cursor = await db.execute(
+                """
+                SELECT edge.id, edge.edge_key, edge.source_node_id,
+                       edge.target_node_id, edge.relation_type,
+                       edge.source_memory_id, edge.weight, edge.confidence,
+                       edge.status, edge.metadata, edge.created_at,
+                       source.node_key, target.node_key
+                FROM graph_edges edge
+                JOIN graph_nodes source ON source.id = edge.source_node_id
+                JOIN graph_nodes target ON target.id = edge.target_node_id
+                WHERE edge.id = ?
+                """,
+                (edge_id,),
+            )
+            edge = await cursor.fetchone()
+            if edge is None:
+                continue
+            cursor = await db.execute(
+                "SELECT source_memory_id, metadata FROM graph_entries "
+                "WHERE edge_id = ? ORDER BY source_memory_id, id",
+                (edge_id,),
+            )
+            owner_rows = await cursor.fetchall()
+            owners: dict[int, dict[str, Any]] = {}
+            for owner_id, raw_metadata in owner_rows:
+                owner_id = int(owner_id)
+                if owner_id in deleting:
+                    continue
+                owners.setdefault(owner_id, self._from_json(raw_metadata))
+            if not owners:
+                continue
+
+            for owner_id, metadata in owners.items():
+                confidence = metadata.get("graph_confidence", edge[7])
+                try:
+                    confidence = float(confidence)
+                    if not math.isfinite(confidence):
+                        confidence = float(edge[7] or 0.8)
+                except (TypeError, ValueError, OverflowError):
+                    confidence = float(edge[7] or 0.8)
+                confidence = max(0.0, min(1.0, confidence))
+                summary = metadata.get("canonical_summary") or metadata.get("summary")
+                edge_metadata = {"summary": summary} if isinstance(summary, str) and summary else {}
+                owner_edge_key = (
+                    f"{edge[11]}|{edge[4]}|{edge[12]}|{owner_id}"
+                )
+                cursor = await db.execute(
+                    "SELECT id FROM graph_edges WHERE edge_key = ?",
+                    (owner_edge_key,),
+                )
+                existing = await cursor.fetchone()
+                if existing is None:
+                    cursor = await db.execute(
+                        """
+                        INSERT INTO graph_edges(
+                            edge_key, source_node_id, target_node_id,
+                            relation_type, source_memory_id, weight,
+                            confidence, status, metadata, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, 1.0, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            owner_edge_key,
+                            int(edge[2]),
+                            int(edge[3]),
+                            edge[4],
+                            owner_id,
+                            confidence,
+                            edge[8],
+                            self._to_json(edge_metadata),
+                            edge[10],
+                            self._now_iso(),
+                        ),
+                    )
+                    owner_edge_id = int(cursor.lastrowid)
+                else:
+                    owner_edge_id = int(existing[0])
+                    await db.execute(
+                        """
+                        UPDATE graph_edges
+                        SET source_node_id = ?, target_node_id = ?,
+                            relation_type = ?, source_memory_id = ?, weight = 1.0,
+                            confidence = ?, status = ?, metadata = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            int(edge[2]),
+                            int(edge[3]),
+                            edge[4],
+                            owner_id,
+                            confidence,
+                            edge[8],
+                            self._to_json(edge_metadata),
+                            self._now_iso(),
+                            owner_edge_id,
+                        ),
+                    )
+                await db.execute(
+                    "UPDATE graph_entries SET edge_id = ? "
+                    "WHERE edge_id = ? AND source_memory_id = ?",
+                    (owner_edge_id, edge_id, owner_id),
+                )
+        return affected_ids
+
+    async def _delete_unreferenced_edges(
+        self, db: aiosqlite.Connection, edge_ids: list[int]
+    ) -> None:
+        """Remove old shared rows only after every surviving entry was moved."""
+        for batch in self._chunked(edge_ids, self._SQLITE_BATCH_SIZE):
+            placeholders = ",".join("?" * len(batch))
+            await db.execute(
+                f"DELETE FROM graph_edges WHERE id IN ({placeholders}) "
+                "AND NOT EXISTS (SELECT 1 FROM graph_entries ge "
+                "WHERE ge.edge_id = graph_edges.id)",
+                batch,
+            )
 
     # 单次 prune_orphans 的总行数预算，避免低配机器上出现长事务与内存峰值；
     # 没清完时返回 truncated=True，下一次维护会继续。

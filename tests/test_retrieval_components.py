@@ -1407,3 +1407,55 @@ async def test_hybrid_rerank_candidates_clamped_to_config_bounds():
         rerank_provider_resolver=lambda: None,
     )
     assert retriever.rerank_candidates == 100
+
+
+class _OriginBM25:
+    async def search(self, query, k, session_id=None, persona_id=None):
+        return [
+            RRFBM25Result(1, 1.0, "authorized memory", {"session_id": "scope", "source_session_id": "origin-a", "importance": 0.5, "create_time": time.time()}),
+            RRFBM25Result(2, 0.9, "private origin-b memory", {"session_id": "scope", "source_session_id": "origin-b", "importance": 0.5, "create_time": time.time()}),
+        ]
+
+
+class _OriginVector:
+    async def search(self, query, k, session_id=None, persona_id=None):
+        return [
+            VectorResult(1, 0.9, "authorized memory", {"session_id": "scope", "source_session_id": "origin-a", "importance": 0.5, "create_time": time.time()}),
+            VectorResult(2, 0.8, "private origin-b memory", {"session_id": "scope", "source_session_id": "origin-b", "importance": 0.5, "create_time": time.time()}),
+        ]
+
+
+@pytest.mark.asyncio
+async def test_hybrid_retriever_filters_exact_source_before_reranking():
+    provider = _FakeRerankProvider({"authorized memory": 1.0, "private origin-b memory": 2.0})
+    retriever = HybridRetriever(
+        bm25_retriever=cast(BM25Retriever, _OriginBM25()),
+        vector_retriever=cast(VectorRetriever, _OriginVector()),
+        rrf_fusion=RRFFusion(k=60),
+        config={"rerank_enabled": True, "rerank_candidates": 4},
+        rerank_provider_resolver=lambda: provider,
+    )
+
+    rows = await retriever.search("query", k=2, session_id="scope", source_session_id="origin-a")
+
+    assert [row.doc_id for row in rows] == [1]
+    assert provider.calls == [("query", ["authorized memory"])]
+
+
+@pytest.mark.asyncio
+async def test_hybrid_retriever_can_skip_external_reranking_for_granted_reads():
+    provider = _FakeRerankProvider({"authorized memory": 1.0})
+    retriever = HybridRetriever(
+        bm25_retriever=cast(BM25Retriever, _OriginBM25()),
+        vector_retriever=cast(VectorRetriever, _OriginVector()),
+        rrf_fusion=RRFFusion(k=60),
+        config={"rerank_enabled": True, "rerank_candidates": 4},
+        rerank_provider_resolver=lambda: provider,
+    )
+
+    rows = await retriever.search(
+        "query", k=2, session_id="scope", source_session_id="origin-a", allow_rerank=False
+    )
+
+    assert [row.doc_id for row in rows] == [1]
+    assert provider.calls == []

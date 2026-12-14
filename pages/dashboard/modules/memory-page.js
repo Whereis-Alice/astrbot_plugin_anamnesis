@@ -6,6 +6,7 @@
 import { normalizeImportance, esc, statusPill, typeLabel, originLabel } from "./utils.js";
 import { MEMORY_DELETE_LIMIT } from "./memory-deletion.js";
 import { MemoryGroupPicker } from "./memory-group-picker.js";
+import { MemoryMerge } from "./memory-merge.js";
 
 export class MemoryPage {
   constructor(state, apiClient, peekPanel, deletion) {
@@ -13,6 +14,14 @@ export class MemoryPage {
     this.api = apiClient;
     this.peek = peekPanel;
     this.deletion = deletion;
+    this.merge = new MemoryMerge(apiClient, {
+      getSelection: () => [...this.state.memory.selectedIds].map(memory_id => ({
+        memory_id, status: this.selectedStatuses.get(memory_id),
+      })),
+      clearSelection: () => { this.clearSelection(); this.renderVirtual(); },
+      isBlocked: () => Boolean(this.deletion?.busy),
+      onSettled: ({ refresh }) => { if (refresh) this.fetch(); },
+    });
     this.groupPicker = new MemoryGroupPicker(apiClient, id => this.changeFilter("group", id));
     this.selectedStatuses = new Map();
     if (!(this.state.memory.selectedIds instanceof Set)) {
@@ -255,6 +264,7 @@ export class MemoryPage {
     if (batchEditButton) batchEditButton.disabled = this.loading || selectedIds.size === 0 || Boolean(this.deletion?.busy);
     const batchEditLabel = document.getElementById("mem-batch-edit-label");
     if (batchEditLabel) batchEditLabel.textContent = window.t("batchEdit.button", selectedIds.size);
+    this.merge?.updateSelection();
 
     const exportLabel = document.getElementById("mem-export-label");
     if (exportLabel) {
@@ -521,6 +531,8 @@ export class MemoryPage {
     document.getElementById("mem-batch-edit").addEventListener("click", () => {
       this.batchEdit();
     });
+
+    this.merge.init();
 
     document.getElementById("mem-export").addEventListener("click", () => {
       this.exportMemories();

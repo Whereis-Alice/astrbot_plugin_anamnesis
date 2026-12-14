@@ -20,6 +20,8 @@ Anamnesis 的命令统一使用 `/anam` 前缀（别名 `/amem`）。
 | `/anam fix-identity [preview\|exec\|rollback] [platform]` | 修复会话库中被错误记到群友名下的 Bot 消息；默认 `preview` 只报告 |
 | `/anam help` | 显示帮助 |
 
+3.8.0 起，`summarize` 会启动有界后台任务并报告任务编号；可在 Dashboard 的「运行管理」查看各总结窗口的真实进度和结果。指定 `message_count` 时仍会重总结最近 N 条消息。完整来源会话的手动任务也可从运行管理页发起。空闲自动总结默认关闭，需在配置中启用。
+
 ## 数据迁移与磁盘回收
 
 从旧插件 LivingMemory 迁移的完整步骤见[快速开始](/guide/getting-started)。

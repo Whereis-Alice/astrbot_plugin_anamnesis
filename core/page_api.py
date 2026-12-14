@@ -27,12 +27,13 @@ from .page_api_modules import (
 )
 from .page_api_modules.settings_handler import SettingsHandler
 from .page_api_modules.administration_handler import AdministrationPageMixin
+from .page_api_modules.runtime_handler import RuntimePageMixin
 
 PLUGIN_NAME = "astrbot_plugin_anamnesis"
 PAGE_API_PREFIX = f"/{PLUGIN_NAME}/page"
 
 
-class PluginPageApi(AdministrationPageMixin):
+class PluginPageApi(AdministrationPageMixin, RuntimePageMixin):
     """Anamnesis 官方插件页面 API（Facade）。"""
 
     def __init__(self, plugin) -> None:
@@ -67,6 +68,7 @@ class PluginPageApi(AdministrationPageMixin):
         """注册官方插件页面所需的原生 API。"""
         register = self.plugin.context.register_web_api
         self.register_administration_routes()
+        self.register_runtime_routes()
         register(f"{PAGE_API_PREFIX}/profiles/review", self.review_profile, ["POST"], "Anamnesis profile claim review")
         register(f"{PAGE_API_PREFIX}/profiles/quarantine", self.quarantine_profile, ["POST"], "Anamnesis profile adoption hold")
         register(f"{PAGE_API_PREFIX}/profiles/alias", self.set_profile_alias, ["POST"], "Anamnesis profile display alias")

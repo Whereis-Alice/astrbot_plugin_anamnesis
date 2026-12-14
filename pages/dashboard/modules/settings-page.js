@@ -7,7 +7,7 @@ const atPath = (obj, path) => path.split(".").reduce((value, key) => value?.[key
 export class SettingsPage {
   constructor(state, api) {
     this.state = state; this.api = api; this.sections = []; this.config = {};
-    this.draft = new Map(); this.invalid = new Map(); this.rawInvalid = new Map(); this.query = ""; this.common = false; this.collapsed = new Set();
+    this.draft = new Map(); this.invalid = new Map(); this.rawInvalid = new Map(); this.query = ""; this.common = true; this.collapsed = new Set();
     this._generation = 0;
   }
   t(key, ...args) { return window.t?.(key, ...args) || key; }
@@ -48,7 +48,8 @@ export class SettingsPage {
     const container = document.getElementById("settings-sections");
     if (!container) return;
     const q = this.query.toLocaleLowerCase();
-    const matches = field => (!this.common || COMMON.test(field.path)) && (!q || `${field.path} ${field.label} ${field.hint}`.toLocaleLowerCase().includes(q));
+    // Searching also finds advanced fields; switching modes never discards drafts.
+    const matches = field => (!this.common || q || (field.common ?? COMMON.test(field.path))) && (!q || `${field.path} ${field.label} ${field.hint}`.toLocaleLowerCase().includes(q));
     let count = 0;
     container.innerHTML = this.sections.map(section => {
       const fields = (section.fields || []).filter(matches);
@@ -108,7 +109,9 @@ export class SettingsPage {
     document.getElementById("settings-refresh")?.addEventListener("click", () => this.fetch());
     document.getElementById("settings-save")?.addEventListener("click", () => this.save());
     document.getElementById("settings-search")?.addEventListener("input", debounce(event => { this.query = event.target.value; this.render(); }, 150));
-    document.getElementById("settings-common")?.addEventListener("click", event => { this.common = !this.common; event.currentTarget.setAttribute("aria-pressed", String(this.common)); this.render(); });
+    const common = document.getElementById("settings-common");
+    common?.setAttribute("aria-pressed", String(this.common));
+    common?.addEventListener("click", event => { this.common = !this.common; event.currentTarget.setAttribute("aria-pressed", String(this.common)); event.currentTarget.textContent = this.t(this.common ? "settings.showAdvanced" : "settings.showCommon"); this.render(); });
     document.getElementById("settings-sections")?.addEventListener("input", event => { if (event.target.dataset.settingPath) this.change(event.target); });
     document.getElementById("settings-sections")?.addEventListener("change", event => { if (event.target.dataset.settingPath) this.change(event.target); });
   }

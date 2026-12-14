@@ -18,8 +18,8 @@
 3. 防抖合并：``save_index`` 只标记脏并排一个延迟落盘任务，任务醒来时若已有
    更新的落盘请求（序号守卫）就直接跳过，于是窗口内的多次变更只写盘一次。
 
-读路径（search）不进锁：写盘只读索引，与查询并发安全（本插件只使用
-IndexIDMap(IndexFlatL2)，其查询不在索引上留下可变状态）。
+读路径（search 与相似对扫描）在专用有界线程池中执行，并使用同一把变更锁；
+即使查询被取消，也等原生任务结束后再释放锁，避免搜索与索引增删或替换并发。
 
 代价：防抖窗口内进程崩溃会丢失最近几秒未落盘的向量变更。
 启动时的索引校验（core/validators/）会对账 documents 表与索引并自动修复，
@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import functools
+import time
 from typing import Any
 
 from astrbot.api import logger
@@ -42,6 +43,20 @@ _PERSISTER_ATTR = "_async_index_persister"
 _MUTATION_METHODS = ("insert", "insert_batch", "delete")
 # 默认防抖窗口：窗口内的多次索引变更合并为一次落盘
 DEFAULT_DEBOUNCE_SECONDS = 3.0
+DEFAULT_SEARCH_WORKERS = 2
+
+
+def _initialize_search_worker() -> None:
+    """Limit OpenMP fan-out inside each bounded FAISS search worker."""
+    try:
+        import faiss
+
+        set_threads = getattr(faiss, "omp_set_num_threads", None)
+        if callable(set_threads):
+            set_threads(1)
+    except (ImportError, AttributeError, RuntimeError):
+        # Some AstrBot builds expose a FAISS-compatible index without this hook.
+        logger.debug("[FAISS] 搜索线程 OpenMP 限流不可用", exc_info=True)
 
 
 async def _await_finished(future):
@@ -68,7 +83,11 @@ class AsyncIndexPersister:
     """把某个 EmbeddingStorage 实例的落盘替换为防抖异步写。"""
 
     def __init__(
-        self, storage: Any, debounce_seconds: float = DEFAULT_DEBOUNCE_SECONDS
+        self,
+        storage: Any,
+        debounce_seconds: float = DEFAULT_DEBOUNCE_SECONDS,
+        *,
+        search_workers: int = DEFAULT_SEARCH_WORKERS,
     ) -> None:
         self._storage = storage
         self._debounce_seconds = max(0.0, float(debounce_seconds))
@@ -77,7 +96,15 @@ class AsyncIndexPersister:
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="anam-faiss-flush"
         )
+        self._search_executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, int(search_workers)),
+            thread_name_prefix="anam-faiss-search",
+            initializer=_initialize_search_worker,
+        )
         self._debounce_tasks: set[asyncio.Task] = set()
+        self._scheduled_flush: asyncio.Task | None = None
+        self._flush_due = 0.0
+        self._first_dirty_at = 0.0
         self._pending_write: asyncio.Future | None = None
         self._dirty = False
         self._seq = 0
@@ -101,30 +128,43 @@ class AsyncIndexPersister:
     async def save_index(self) -> None:
         """替换后的 save_index：标记脏并排一个延迟落盘任务。
 
-        这里不取消上一个延迟任务：任务醒来后靠序号守卫判断自己是否已过期，
-        合并效果与取消相同；而取消一个已进入写盘的任务，会在写盘线程仍在
-        运行时释放变更锁，使后续增删与写盘并发。
+        每个索引最多一个等待任务。连续变更会延后防抖期限，最长等待 30 秒。
+        不取消进行中的原生写盘，保证写盘期间变更锁仍有效。
         """
         if self._closed:
             return
         if self._storage.index is None or not self._storage.path:
             return
+        if not self._dirty:
+            self._first_dirty_at = time.monotonic()
         self._dirty = True
         self._seq += 1
-        task = asyncio.create_task(self._debounced_flush(self._seq))
-        self._debounce_tasks.add(task)
-        task.add_done_callback(self._debounce_tasks.discard)
+        self._flush_due = min(
+            time.monotonic() + self._debounce_seconds,
+            self._first_dirty_at + max(30.0, self._debounce_seconds),
+        )
+        if self._scheduled_flush is None or self._scheduled_flush.done():
+            task = asyncio.create_task(self._debounced_flush())
+            self._scheduled_flush = task
+            self._debounce_tasks.add(task)
+            task.add_done_callback(self._debounce_tasks.discard)
 
-    async def _debounced_flush(self, seq: int) -> None:
+    async def _debounced_flush(self) -> None:
         try:
-            if self._debounce_seconds > 0:
-                await asyncio.sleep(self._debounce_seconds)
-            await self._do_flush(seq)
+            while self._dirty and not self._closed:
+                remaining = self._flush_due - time.monotonic()
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+                    continue
+                await self._do_flush(self._seq)
         except asyncio.CancelledError:
             raise
         except Exception:
             # dirty 保持为 True，下次变更或 flush_now 会重试
             logger.error("[FAISS] 索引异步落盘失败，将在下次变更时重试", exc_info=True)
+        finally:
+            if self._scheduled_flush is asyncio.current_task():
+                self._scheduled_flush = None
 
     async def _do_flush(self, seq: int) -> None:
         if seq != self._seq or not self._dirty:
@@ -175,6 +215,59 @@ class AsyncIndexPersister:
         if pending is not None:
             await pending
 
+    async def _run_search_worker(self, function, *args, **kwargs):
+        """Run native FAISS work while mutation is excluded, even on cancel."""
+        if self._closed:
+            raise RuntimeError("FAISS index persister is closed")
+        async with self._mutation_lock:
+            if self._closed:
+                raise RuntimeError("FAISS index persister is closed")
+            index = self._storage.index
+            if index is None:
+                return None
+            loop = asyncio.get_running_loop()
+            call = functools.partial(function, index, *args, **kwargs)
+            future = loop.run_in_executor(self._search_executor, call)
+            try:
+                return await asyncio.shield(future)
+            except asyncio.CancelledError:
+                # The native worker cannot be cancelled. Keep the mutation lock
+                # until it stops reading this index, including repeated cancels.
+                await _await_finished(future)
+                raise
+
+    async def search(self, vector, k, *, params=None):
+        """Search the current index in the bounded pool under the mutation lock."""
+        def run(index):
+            if params is None:
+                return index.search(vector.reshape(1, -1), k)
+            return index.search(vector.reshape(1, -1), k, params=params)
+
+        return await self.run_index_search(run)
+
+    async def run_index_search(self, function, *args, **kwargs):
+        """Run an index callback in the bounded pool under the mutation lock.
+
+        The live index is read only after acquiring the same lock used by
+        insert/delete and persistence, so callers cannot capture an index that
+        is being replaced while queued for a search worker.
+        """
+        return await self._run_search_worker(function, *args, **kwargs)
+
+    async def run_locked(self, callback):
+        """Run an async compatibility search while index mutation is excluded."""
+        if self._closed:
+            raise RuntimeError("FAISS index persister is closed")
+        async with self._mutation_lock:
+            if self._closed:
+                raise RuntimeError("FAISS index persister is closed")
+            task = asyncio.create_task(callback())
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await _await_finished(task)
+                raise
+
     async def aclose(self) -> None:
         """落盘剩余变更并关闭写盘线程（插件卸载前调用，幂等）。"""
         if self._close_task is None:
@@ -202,11 +295,15 @@ class AsyncIndexPersister:
                 await pending
         except Exception:
             logger.error("[FAISS] 关闭前落盘索引失败", exc_info=True)
-        # 关线程池交给默认线程池执行：极端情况下仍有飞行中的写盘时，
-        # 不在事件循环上同步等待整文件写完
-        await asyncio.get_running_loop().run_in_executor(
-            None, self._executor.shutdown, True
-        )
+        # Do not block the event loop while draining native writers/searchers.
+        def shutdown_executors() -> None:
+            self._executor.shutdown(wait=True)
+            self._search_executor.shutdown(wait=True)
+
+        async with self._mutation_lock:
+            await asyncio.get_running_loop().run_in_executor(
+                None, shutdown_executors
+            )
 
 
 def get_async_persister(storage: Any) -> AsyncIndexPersister | None:
@@ -217,7 +314,10 @@ def get_async_persister(storage: Any) -> AsyncIndexPersister | None:
 
 
 def install_async_persist(
-    storage: Any, debounce_seconds: float = DEFAULT_DEBOUNCE_SECONDS
+    storage: Any,
+    debounce_seconds: float = DEFAULT_DEBOUNCE_SECONDS,
+    *,
+    search_workers: int = DEFAULT_SEARCH_WORKERS,
 ) -> AsyncIndexPersister | None:
     """在实例级替换 storage 的落盘行为为异步防抖写。
 
@@ -229,7 +329,9 @@ def install_async_persist(
     existing = get_async_persister(storage)
     if existing is not None:
         return existing
-    persister = AsyncIndexPersister(storage, debounce_seconds)
+    persister = AsyncIndexPersister(
+        storage, debounce_seconds, search_workers=search_workers
+    )
     # 先给变更方法套锁，再替换 save_index，保证写盘期间索引静止
     persister.wrap_mutation_methods()
     storage.save_index = persister.save_index

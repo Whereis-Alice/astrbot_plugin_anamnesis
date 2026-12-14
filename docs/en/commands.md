@@ -20,6 +20,8 @@ Anamnesis commands use the `/anam` prefix (alias `/amem`).
 | `/anam fix-identity [preview\|exec\|rollback] [platform]` | Re-attribute Bot messages filed under a member account; `preview` only reports |
 | `/anam help` | Show help |
 
+Since 3.8.0, `summarize` starts a bounded background task and reports its operation ID. Use the Dashboard Runtime page to see actual progress and results by summary window. A supplied `message_count` still re-summarizes the latest N messages. Manual tasks for an exact source origin can also be started from the Runtime page. Idle summaries are disabled by default and must be enabled in configuration.
+
 ## Migration and disk reclamation
 
 The full migration procedure from the old LivingMemory plugin is described in the [quick start](/en/guide/getting-started).

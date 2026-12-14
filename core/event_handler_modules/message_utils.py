@@ -14,8 +14,8 @@ from astrbot.api.event import AstrMessageEvent
 from astrbot.api.provider import ProviderRequest
 
 if TYPE_CHECKING:
-    from ..managers.conversation_manager import ConversationManager
     from ..base.config_manager import ConfigManager
+    from ..managers.conversation_manager import ConversationManager
 
 
 class MessageUtils:
@@ -40,6 +40,51 @@ class MessageUtils:
         self._message_dedup_cache: dict[str, float] = {}
         self._dedup_cache_max_size = 1000
         self._dedup_cache_ttl = 300
+
+    @staticmethod
+    def current_image_captions(event: AstrMessageEvent, req: ProviderRequest) -> list[str]:
+        """Read only complete host caption parts mapped to the current images.
+
+        Never mine arbitrary plugin text, quoted/history content or image URLs.
+        Ambiguous caption/image counts fail closed instead of assigning captions
+        to the wrong image. Sticker captions still consume their image position.
+        """
+        from astrbot.core.message.components import Image
+
+        def value(component, name, default=None):
+            return component.get(name, default) if isinstance(component, dict) else getattr(component, name, default)
+
+        def sticker(image) -> bool:
+            if any(value(image, flag) is True or value(image, flag) == 1
+                   for flag in ("is_sticker", "is_emoji", "is_face")):
+                return True
+            for name in ("sub_type", "subType", "image_type", "imageType", "summary"):
+                marker = value(image, name)
+                if name in ("sub_type", "subType") and str(marker) == "1":
+                    return True
+                if isinstance(marker, str) and any(word in marker.casefold()
+                                                   for word in ("sticker", "emoji", "表情")):
+                    return True
+            return False
+
+        images = [part for part in event.get_messages() if isinstance(part, Image)
+                  or isinstance(part, dict) and part.get("type") == "image"]
+        if not images:
+            return []
+        captions = []
+        for part in getattr(req, "extra_user_content_parts", None) or []:
+            if value(part, "type", "text") != "text":
+                continue
+            text = value(part, "text", "")
+            if not isinstance(text, str):
+                continue
+            match = re.fullmatch(r"\s*<image_caption>(.*?)</image_caption>\s*", text, re.DOTALL)
+            if match and "<image_caption>" not in match[1] and "</image_caption>" not in match[1]:
+                captions.append(match[1].strip())
+        if len(captions) != len(images):
+            return []
+        return [caption[:2000] for image, caption in zip(images, captions)
+                if caption and not sticker(image)][:8]
 
     async def build_dedup_key(
         self, event: AstrMessageEvent, session_id: str, content: str

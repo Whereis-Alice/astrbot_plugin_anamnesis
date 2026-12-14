@@ -1,14 +1,15 @@
 {
   "bot_language": {
     "description": "机器人回复语言",
-    "hint": "设置插件命令和状态回复的语言。zh=中文（默认），en=English，ru=Русский。",
+    "hint": "设置插件命令和状态回复的语言。zh=中文（默认），en=English，ru=Русский。 高级配置与会话覆盖可在插件 Pages → dashboard → 设置中编辑。",
     "type": "string",
     "options": [
       "zh",
       "en",
       "ru"
     ],
-    "default": "zh"
+    "default": "zh",
+    "invisible": false
   },
   "access_control": {
     "description": "记忆访问控制",
@@ -19,21 +20,25 @@
         "description": "启用记忆白名单",
         "hint": "开启后，仅允许名单中的用户、群组或会话触发记忆捕获、总结、召回和 Agent 记忆工具。名单为空时拒绝所有记忆操作。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": false
       },
       "allowed_ids": {
         "description": "记忆白名单",
         "hint": "每行填写一个用户 ID、平台:用户 ID、群组 ID 或完整会话 ID；也支持逗号和分号分隔。",
         "type": "text",
-        "default": ""
+        "default": "",
+        "invisible": false
       },
       "identity_aliases": {
         "description": "用户身份别名",
         "hint": "每行填写 source=统一名称。source 可使用平台:用户 ID、用户 ID 或当前用户名，例如 telegram:12345=小明。",
         "type": "text",
-        "default": ""
+        "default": "",
+        "invisible": true
       }
-    }
+    },
+    "invisible": false
   },
   "provider_settings": {
     "description": "模型提供商",
@@ -44,14 +49,17 @@
         "description": "Embedding 模型 ID",
         "hint": "用于生成记忆向量的 Embedding 模型 ID。建议明确选择并保持模型稳定；留空会使用首个可用的 Embedding Provider。可在 AstrBot 后台「LLM 配置」中查看已有的 ID（如 openai_embedding）。",
         "type": "string",
-        "default": ""
+        "default": "",
+        "_special": "select_provider_embedding",
+        "invisible": false
       },
       "llm_provider_id": {
         "description": "LLM 模型 ID",
         "hint": "用于总结对话、评估记忆重要性的大语言模型 ID。留空使用 AstrBot 默认。推荐使用推理能力较强的模型。",
         "type": "string",
         "_special": "select_provider",
-        "default": ""
+        "default": "",
+        "invisible": false
       },
       "llm_stream_mode": {
         "description": "记忆处理流式调用",
@@ -62,9 +70,11 @@
           "always",
           "never"
         ],
-        "default": "auto"
+        "default": "auto",
+        "invisible": true
       }
-    }
+    },
+    "invisible": false
   },
   "session_manager": {
     "description": "会话管理",
@@ -75,7 +85,8 @@
         "description": "捕获群聊所有消息",
         "hint": "是否捕获群聊中的所有消息（包括非 @Bot 的消息）。开启后群聊中每条消息都会被记录，有助于构建更完整的群聊上下文。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": false
       },
       "max_sessions": {
         "description": "最大缓存会话数",
@@ -86,7 +97,8 @@
           "min": 1,
           "max": 10000,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "session_ttl": {
         "description": "会话空闲超时（秒）",
@@ -97,7 +109,8 @@
           "min": 60,
           "max": 86400,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "context_window_size": {
         "description": "上下文窗口大小（条）",
@@ -108,7 +121,8 @@
           "min": 1,
           "max": 1000,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "max_messages_per_session": {
         "description": "单会话最大历史消息数",
@@ -119,7 +133,8 @@
           "min": 100,
           "max": 10000,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "cleanup_batch_size": {
         "description": "历史消息批量清理数量",
@@ -130,9 +145,11 @@
           "min": 1,
           "max": 1000,
           "step": 1
-        }
+        },
+        "invisible": true
       }
-    }
+    },
+    "invisible": false
   },
   "recall_engine": {
     "description": "记忆召回",
@@ -148,7 +165,8 @@
           "min": 0,
           "max": 50,
           "step": 1
-        }
+        },
+        "invisible": false
       },
       "search_timeout_seconds": {
         "description": "记忆检索超时（秒）",
@@ -159,14 +177,20 @@
           "min": 0.0,
           "max": 600.0,
           "step": 0.1
-        }
+        },
+        "invisible": true
       },
       "max_query_chars": {
         "description": "检索查询字符上限",
         "hint": "普通召回、时间检索、文档/图谱向量与 LLM 召回工具共用的查询长度上限。默认 2000，可按嵌入模型输入能力提高至 8000 等值。自动召回超长时优先保留当前问题与首尾，剩余额度补入最近上下文；不截断原消息或已存记忆。修改后重载插件生效。（允许范围：256–32000）",
         "type": "int",
         "default": 2000,
-        "slider": {"min": 256, "max": 32000, "step": 1}
+        "slider": {
+          "min": 256,
+          "max": 32000,
+          "step": 1
+        },
+        "invisible": true
       },
       "injection_max_chars": {
         "description": "自动召回注入字符预算",
@@ -177,7 +201,8 @@
           "min": 0,
           "max": 100000,
           "step": 100
-        }
+        },
+        "invisible": true
       },
       "injection_entry_max_chars": {
         "description": "自动召回单条展示上限",
@@ -188,7 +213,8 @@
           "min": 0,
           "max": 20000,
           "step": 100
-        }
+        },
+        "invisible": true
       },
       "max_k": {
         "description": "主动检索最大数量",
@@ -199,7 +225,8 @@
           "min": 1,
           "max": 50,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "importance_weight": {
         "description": "重要性权重",
@@ -210,7 +237,8 @@
           "min": 0.0,
           "max": 10.0,
           "step": 0.1
-        }
+        },
+        "invisible": true
       },
       "min_importance_for_retrieval": {
         "description": "召回最低重要性",
@@ -221,7 +249,8 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "min_similarity_for_retrieval": {
         "description": "召回最低向量相似度",
@@ -232,7 +261,8 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "recent_memory_count": {
         "description": "近期记忆保留数量",
@@ -243,7 +273,8 @@
           "min": 0,
           "max": 20,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "recent_memory_max_age_hours": {
         "description": "近期记忆时间窗口（小时）",
@@ -254,7 +285,8 @@
           "min": 0,
           "max": 8760,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "memory_type_filter": {
         "description": "记忆类型过滤",
@@ -264,25 +296,29 @@
           "all",
           "event_only"
         ],
-        "default": "all"
+        "default": "all",
+        "invisible": true
       },
       "fallback_to_vector": {
         "description": "降级到纯向量检索",
         "hint": "混合检索失败或结果为空时，自动降级为纯向量检索。建议开启。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "rerank_enabled": {
         "description": "启用 Rerank 重排序",
         "hint": "在 RRF 融合后调用 Rerank 模型对候选记忆按查询相关性重排序，替代 RRF 排名作为相关性评分来源。需先在 AstrBot「服务提供商」中配置一个 Rerank 类型提供商。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": true
       },
       "rerank_provider_id": {
         "description": "Rerank 提供商 ID",
         "hint": "AstrBot「服务提供商」中 Rerank 类型提供商的 ID。留空时即使开启重排序也会自动跳过。",
         "type": "string",
-        "default": ""
+        "default": "",
+        "invisible": true
       },
       "rerank_candidates": {
         "description": "重排序候选数量",
@@ -293,7 +329,8 @@
           "min": 2,
           "max": 100,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "injection_method": {
         "description": "记忆注入位置",
@@ -307,19 +344,22 @@
           "fake_tool_call",
           "fake_tool_call_deepseek_v4",
           "system_prompt"
-        ]
+        ],
+        "invisible": true
       },
       "auto_remove_injected": {
         "description": "自动清除旧注入片段",
         "hint": "注入新记忆前自动删除历史中已注入的旧记忆片段，避免重复累积和 token 浪费。建议开启。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "inject_with_recent_context": {
         "description": "启用跨轮次上下文扩展检索",
         "hint": "启用后检索记忆时会自动拼接最近 2 轮对话（当前消息 + Bot 上一条回复 + 用户上一条消息）作为扩展查询，提升召回记忆与当前话题的相关性，减少无关记忆干扰。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": true
       },
       "recent_context_max_age_seconds": {
         "description": "扩展上下文最大间隔（秒）",
@@ -330,13 +370,15 @@
           "min": 0,
           "max": 604800,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "search_cache_enabled": {
         "description": "启用短期检索缓存",
         "hint": "短时间内相同会话和相同查询会复用检索结果，降低连续追问时的 SQLite/FAISS 开销。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "search_cache_ttl_seconds": {
         "description": "检索缓存 TTL 秒数",
@@ -347,7 +389,8 @@
           "min": 0.0,
           "max": 600.0,
           "step": 0.1
-        }
+        },
+        "invisible": true
       },
       "search_cache_max_size": {
         "description": "检索缓存最大条目数",
@@ -358,7 +401,8 @@
           "min": 0,
           "max": 10000,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "fusion_mode": {
         "description": "融合算法",
@@ -368,7 +412,8 @@
         "options": [
           "rrf",
           "score"
-        ]
+        ],
+        "invisible": true
       },
       "fusion_bm25_weight": {
         "description": "关键词路权重",
@@ -379,7 +424,8 @@
           "min": 0,
           "max": 1,
           "step": 0.05
-        }
+        },
+        "invisible": true
       },
       "fusion_agreement_bonus": {
         "description": "双路共识加分",
@@ -390,7 +436,8 @@
           "min": 0,
           "max": 1,
           "step": 0.05
-        }
+        },
+        "invisible": true
       },
       "recall_candidate_multiplier": {
         "description": "融合候选倍数",
@@ -401,7 +448,8 @@
           "min": 1,
           "max": 20,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "vector_max_fetch_candidates": {
         "description": "向量扩窗上限",
@@ -412,33 +460,129 @@
           "min": 32,
           "max": 100000,
           "step": 32
-        }
+        },
+        "invisible": true
       },
       "temporal_retrieval_enabled": {
         "type": "bool",
         "description": "自然语言时间检索",
         "default": true,
-        "hint": "自然语言时间检索"
+        "hint": "自然语言时间检索",
+        "invisible": true
       },
       "temporal_candidate_limit": {
         "type": "int",
         "description": "时间查询候选上限",
         "default": 500,
-        "hint": "时间查询候选上限"
+        "hint": "时间查询候选上限",
+        "invisible": true
       },
       "temporal_max_range_days": {
         "type": "int",
         "description": "时间查询最大跨度（天）",
         "default": 3660,
-        "hint": "时间查询最大跨度（天）"
+        "hint": "时间查询最大跨度（天）",
+        "invisible": true
       },
       "temporal_timezone": {
         "type": "string",
         "description": "时间查询时区（空值使用宿主配置）",
         "default": "",
-        "hint": "时间查询时区（空值使用宿主配置）"
+        "hint": "时间查询时区（空值使用宿主配置）",
+        "invisible": true
+      },
+      "image_caption_recall_enabled": {
+        "description": "图片描述辅助召回",
+        "type": "bool",
+        "default": true,
+        "hint": "仅复用 AstrBot 为当前真实图片生成的描述，不额外调用视觉模型。",
+        "invisible": false
+      },
+      "followup_enabled": {
+        "description": "短追问接续记忆",
+        "type": "bool",
+        "default": false,
+        "hint": "对“后来呢”等承接问题补入上一轮仍有效的记忆；按来源、发送者、分支和人格隔离。",
+        "invisible": false
+      },
+      "followup_ttl_seconds": {
+        "description": "追问接续有效期（秒）",
+        "type": "int",
+        "default": 180,
+        "hint": "",
+        "slider": {
+          "min": 10,
+          "max": 3600,
+          "step": 1
+        },
+        "invisible": true
+      },
+      "followup_max_turns": {
+        "description": "最多延续轮数",
+        "type": "int",
+        "default": 2,
+        "hint": "",
+        "slider": {
+          "min": 1,
+          "max": 5,
+          "step": 1
+        },
+        "invisible": true
+      },
+      "followup_max_memories": {
+        "description": "最多补入记忆数",
+        "type": "int",
+        "default": 2,
+        "hint": "",
+        "slider": {
+          "min": 1,
+          "max": 5,
+          "step": 1
+        },
+        "invisible": true
+      },
+      "trace_enabled": {
+        "description": "记录实际召回追踪",
+        "type": "bool",
+        "default": true,
+        "hint": "内存有界保留诊断，不写磁盘；可在召回调试页查看。",
+        "invisible": true
+      },
+      "trace_max_entries": {
+        "description": "追踪保留条数",
+        "type": "int",
+        "default": 100,
+        "hint": "",
+        "slider": {
+          "min": 10,
+          "max": 500,
+          "step": 1
+        },
+        "invisible": true
+      },
+      "trace_store_query": {
+        "description": "追踪保留查询原文",
+        "type": "bool",
+        "default": false,
+        "hint": "启用后诊断记录中包含限长查询文字，关闭时仅保留字符数。",
+        "invisible": true
+      },
+      "embedding_query_prefix": {
+        "description": "Embedding 查询前缀",
+        "type": "text",
+        "default": "",
+        "hint": "仅针对模型要求的 query: 等格式；只影响向量输入。",
+        "invisible": true
+      },
+      "embedding_doc_prefix": {
+        "description": "Embedding 文档前缀",
+        "type": "text",
+        "default": "",
+        "hint": "仅针对模型要求的 passage: 等格式。修改后自动重建主、图向量，会产生 Embedding 调用。",
+        "invisible": true
       }
-    }
+    },
+    "invisible": false
   },
   "importance_decay": {
     "description": "重要性衰减",
@@ -454,7 +598,8 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "access_decay_window_days": {
         "description": "访问强化窗口(天)",
@@ -465,7 +610,8 @@
           "min": 1.0,
           "max": 3650.0,
           "step": 0.1
-        }
+        },
+        "invisible": true
       },
       "access_decay_max_count": {
         "description": "访问强化次数上限",
@@ -476,7 +622,8 @@
           "min": 1,
           "max": 10000,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "access_count_decay_multiplier": {
         "description": "访问次数保留比例",
@@ -487,7 +634,8 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "protected_importance_threshold": {
         "description": "重要记忆保护阈值",
@@ -498,9 +646,11 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       }
-    }
+    },
+    "invisible": true
   },
   "fusion_strategy": {
     "description": "检索融合策略",
@@ -516,9 +666,11 @@
           "min": 1,
           "max": 1000,
           "step": 1
-        }
+        },
+        "invisible": true
       }
-    }
+    },
+    "invisible": true
   },
   "filtering_settings": {
     "description": "记忆隔离设置",
@@ -528,13 +680,15 @@
         "description": "按人格隔离记忆",
         "hint": "开启后只召回与当前人格相关的记忆，不同人格的记忆互不干扰。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": false
       },
       "use_session_filtering": {
         "description": "按会话隔离记忆",
         "hint": "仅在记忆作用域模式为 legacy 时生效。开启后每个会话独立；关闭后不按会话过滤。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "memory_scope_mode": {
         "description": "记忆作用域模式",
@@ -546,15 +700,18 @@
           "user",
           "global"
         ],
-        "default": "legacy"
+        "default": "legacy",
+        "invisible": false
       },
       "isolated_sessions": {
         "description": "强制隔离会话",
         "hint": "每行填写一个完整会话 ID。这些会话始终使用独立记忆作用域，不受 user、global 或旧版关闭会话过滤设置影响。",
         "type": "text",
-        "default": ""
+        "default": "",
+        "invisible": true
       }
-    }
+    },
+    "invisible": false
   },
   "reflection_engine": {
     "description": "记忆生成设置",
@@ -570,13 +727,15 @@
           "min": 1,
           "max": 100,
           "step": 1
-        }
+        },
+        "invisible": false
       },
       "include_source_time_tags": {
         "description": "写入来源时间标签",
         "hint": "根据原始消息时间确定性地写入日期范围，并加入检索摘要；不依赖大模型推断时间。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "source_retention_importance_threshold": {
         "description": "原文保留重要性阈值",
@@ -587,19 +746,22 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "align_webchat_history": {
         "description": "WebChat 编辑与重试对账",
         "hint": "依据宿主 checkpoint 只清理已撤销尾部；头部压缩保留。不适用于无 checkpoint 的平台。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "split_by_day": {
         "description": "总结按日期分段",
         "hint": "按 AstrBot 时区分日；同轮问答保持在一起。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "idle_gap_minutes": {
         "description": "总结空闲分段（分钟）",
@@ -610,13 +772,15 @@
           "min": 0,
           "max": 10080,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "dedup_enabled": {
         "description": "保守近重复合并",
         "hint": "默认关闭。仅同作用域、人格、源会话且事实完全相同的近重复总结才合并；矛盾和变化另存。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": true
       },
       "dedup_candidate_count": {
         "description": "去重候选数",
@@ -627,7 +791,8 @@
           "min": 1,
           "max": 50,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "dedup_similarity_threshold": {
         "description": "近重复文本阈值",
@@ -638,9 +803,109 @@
           "min": 0.9,
           "max": 1,
           "step": 0.01
-        }
+        },
+        "invisible": true
+      },
+      "idle_summary": {
+        "description": "空闲自动总结",
+        "type": "object",
+        "items": {
+          "enabled": {
+            "description": "启用空闲自动总结",
+            "type": "bool",
+            "default": false,
+            "hint": "完整回复结束后，达到空闲时间再总结未处理对话。",
+            "invisible": false
+          },
+          "idle_minutes": {
+            "description": "空闲多久后总结（分钟）",
+            "type": "int",
+            "default": 30,
+            "hint": "",
+            "slider": {
+              "min": 1,
+              "max": 10080,
+              "step": 1
+            },
+            "invisible": false
+          },
+          "min_messages": {
+            "description": "最少待总结消息数",
+            "type": "int",
+            "default": 4,
+            "hint": "",
+            "slider": {
+              "min": 2,
+              "max": 1000,
+              "step": 1
+            },
+            "invisible": true
+          },
+          "check_interval_seconds": {
+            "description": "空闲检查间隔（秒）",
+            "type": "int",
+            "default": 60,
+            "hint": "",
+            "slider": {
+              "min": 15,
+              "max": 3600,
+              "step": 1
+            },
+            "invisible": true
+          },
+          "max_sessions_per_scan": {
+            "description": "每次扫描会话数",
+            "type": "int",
+            "default": 50,
+            "hint": "",
+            "slider": {
+              "min": 1,
+              "max": 200,
+              "step": 1
+            },
+            "invisible": true
+          },
+          "max_jobs_per_day": {
+            "description": "每天自动总结任务上限",
+            "type": "int",
+            "default": 20,
+            "hint": "按 AstrBot 时区计日，预算持久化；手动总结不占此预算。",
+            "slider": {
+              "min": 1,
+              "max": 1000,
+              "step": 1
+            },
+            "invisible": true
+          },
+          "cooldown_minutes": {
+            "description": "同会话总结冷却（分钟）",
+            "type": "int",
+            "default": 60,
+            "hint": "",
+            "slider": {
+              "min": 1,
+              "max": 10080,
+              "step": 1
+            },
+            "invisible": true
+          },
+          "max_messages_per_job": {
+            "description": "每任务最多处理消息数",
+            "type": "int",
+            "default": 200,
+            "hint": "",
+            "slider": {
+              "min": 2,
+              "max": 1000,
+              "step": 1
+            },
+            "invisible": true
+          }
+        },
+        "invisible": false
       }
-    }
+    },
+    "invisible": false
   },
   "user_profile": {
     "description": "用户个人档案（Beta）",
@@ -651,7 +916,8 @@
         "description": "启用用户档案",
         "hint": "关闭时不提取、不注入档案；已保存档案仍可通过命令查看或删除。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": false
       },
       "scope_mode": {
         "description": "档案隔离模式",
@@ -661,7 +927,8 @@
           "session",
           "user"
         ],
-        "default": "session"
+        "default": "session",
+        "invisible": true
       },
       "max_items": {
         "description": "每个档案作用域最多条数",
@@ -672,7 +939,8 @@
           "min": 1,
           "max": 200,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "max_injection_chars": {
         "description": "每轮档案注入字数上限",
@@ -682,7 +950,8 @@
           "min": 500,
           "max": 20000,
           "step": 100
-        }
+        },
+        "invisible": true
       },
       "volatile_ttl_days": {
         "description": "临时状态保留天数",
@@ -693,7 +962,8 @@
           "min": 1,
           "max": 3650,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "extraction_max_chars": {
         "description": "单次提取来源文本字数上限",
@@ -704,7 +974,8 @@
           "max": 50000,
           "step": 1000
         },
-        "hint": "读取完整消息组成的连续末段，包含其他发言作为语境；不会截掉同一消息的玩笑、假设或否认前缀。"
+        "hint": "读取完整消息组成的连续末段，包含其他发言作为语境；不会截掉同一消息的玩笑、假设或否认前缀。",
+        "invisible": true
       },
       "llm_max_retries": {
         "description": "档案提取 LLM 额外重试次数",
@@ -714,37 +985,43 @@
           "min": 0,
           "max": 3,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "manual_override_enabled": {
         "type": "bool",
         "description": "保护人工档案修正",
         "default": true,
-        "hint": "保护人工档案修正"
+        "hint": "保护人工档案修正",
+        "invisible": true
       },
       "review_changes": {
         "type": "bool",
         "description": "自动变化先待审核",
         "default": true,
-        "hint": "自动变化先待审核"
+        "hint": "自动变化先待审核",
+        "invisible": true
       },
       "history_max_versions": {
         "type": "int",
         "description": "每项最多历史版本",
         "default": 20,
-        "hint": "每项最多历史版本"
+        "hint": "每项最多历史版本",
+        "invisible": true
       },
       "evidence_max_sources": {
         "type": "int",
         "description": "每项最多证据来源",
         "default": 20,
-        "hint": "每项最多证据来源"
+        "hint": "每项最多证据来源",
+        "invisible": true
       },
       "verify_real_world_facts": {
         "description": "独立核验现实档案事实",
         "type": "bool",
         "default": true,
-        "hint": "默认开启。候选须通过本人自述、现实语境和原句含义三项核验；疑问、超时或核验失败跳过本次候选。每批最多额外一次 LLM 调用，不带角色人格。关闭后仍保留原话归属和明显假设/引用过滤，但语义误记风险增加。"
+        "hint": "默认开启。候选须通过本人自述、现实语境和原句含义三项核验；疑问、超时或核验失败跳过本次候选。每批最多额外一次 LLM 调用，不带角色人格。关闭后仍保留原话归属和明显假设/引用过滤，但语义误记风险增加。",
+        "invisible": true
       },
       "verification_timeout": {
         "description": "档案语境核验超时（秒）",
@@ -755,9 +1032,11 @@
           "min": 1,
           "max": 180,
           "step": 1
-        }
+        },
+        "invisible": true
       }
-    }
+    },
+    "invisible": false
   },
   "agent_tools": {
     "description": "Agent 主动记忆工具",
@@ -768,25 +1047,29 @@
         "description": "启用主动回忆工具",
         "hint": "开启后注册 anamnesis_recall_memory，允许 Agent 主动检索长期记忆。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": false
       },
       "enable_memorize_tool": {
         "description": "启用主动记忆写入工具",
         "hint": "开启后注册 anamnesis_memorize_memory，允许 Agent 主动写入长期记忆。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": false
       },
       "enable_forget_tool": {
         "description": "启用删除记忆工具",
         "hint": "开启后注册 anamnesis_forget_memory；Agent 仅能按记忆 ID 删除当前作用域中的记忆。建议仅在可信场景中启用。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": false
       },
       "agentic_recall_enabled": {
         "description": "启用分步回忆与证据工具",
         "hint": "增加人物、时间、排除 ID、游标与原文读取；与基础回忆保持同样的权限隔离。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": true
       },
       "recall_max_calls": {
         "description": "每轮回忆工具调用上限",
@@ -797,7 +1080,8 @@
           "min": 1,
           "max": 30,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "recall_budget_seconds": {
         "description": "每轮工具执行时间预算",
@@ -808,7 +1092,8 @@
           "min": 1,
           "max": 600,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "recall_output_max_chars": {
         "description": "每轮工具输出字符预算",
@@ -819,7 +1104,8 @@
           "min": 1000,
           "max": 100000,
           "step": 1000
-        }
+        },
+        "invisible": true
       },
       "recall_candidate_limit": {
         "description": "分步回忆候选上限",
@@ -830,7 +1116,8 @@
           "min": 10,
           "max": 500,
           "step": 10
-        }
+        },
+        "invisible": true
       },
       "forget_mode": {
         "description": "LLM 遗忘方式",
@@ -846,7 +1133,8 @@
           "永久删除",
           "归档可恢复",
           "记录整次操作并可恢复"
-        ]
+        ],
+        "invisible": true
       },
       "forget_max_per_request": {
         "description": "每轮遗忘操作上限",
@@ -857,7 +1145,8 @@
           "min": 1,
           "max": 20,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "forget_cooldown_seconds": {
         "description": "遗忘操作冷却（秒）",
@@ -868,15 +1157,18 @@
           "min": 0,
           "max": 3600,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "enable_correction_plan_tool": {
         "type": "bool",
         "description": "管理员纠正计划工具",
         "default": false,
-        "hint": "管理员纠正计划工具"
+        "hint": "管理员纠正计划工具",
+        "invisible": true
       }
-    }
+    },
+    "invisible": false
   },
   "graph_memory": {
     "description": "图记忆双路检索",
@@ -887,7 +1179,8 @@
         "description": "启用图记忆检索",
         "hint": "开启后自动构建图节点、边和图向量索引。建议开启。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": false
       },
       "document_route_weight": {
         "description": "文档路权重",
@@ -898,7 +1191,8 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "graph_route_weight": {
         "description": "图路权重",
@@ -909,7 +1203,8 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "cross_route_bonus": {
         "description": "双路命中加分",
@@ -920,7 +1215,8 @@
           "min": 0.0,
           "max": 0.5,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "expansion_limit": {
         "description": "图邻居扩展上限",
@@ -931,7 +1227,8 @@
           "min": 1,
           "max": 200,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "expansion_hops": {
         "description": "图扩展跳数",
@@ -942,7 +1239,8 @@
           "min": 1,
           "max": 2,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "second_hop_weight": {
         "description": "二跳扩展权重",
@@ -953,13 +1251,15 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "dynamic_route_weighting": {
         "description": "动态路由权重",
         "hint": "根据查询中的关系、时间、定义类意图，自动调整文档路和图路权重。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "max_topics_per_memory": {
         "description": "单记忆最大主题数",
@@ -970,7 +1270,8 @@
           "min": 1,
           "max": 20,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "max_participants_per_memory": {
         "description": "单记忆最大参与者数",
@@ -981,7 +1282,8 @@
           "min": 1,
           "max": 30,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "max_facts_per_memory": {
         "description": "单记忆最大事实数",
@@ -992,13 +1294,15 @@
           "min": 1,
           "max": 30,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "atom_enabled": {
         "description": "启用记忆原子化",
         "hint": "开启后每条 key_fact 独立为一个记忆原子，拥有自己的存活时间和衰减曲线。关闭则完全回退到原来的粗粒度行为。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "atom_maintenance_interval_hours": {
         "description": "原子维护间隔(小时)",
@@ -1009,7 +1313,8 @@
           "min": 1.0,
           "max": 168.0,
           "step": 0.1
-        }
+        },
+        "invisible": true
       },
       "atom_forget_delay_days": {
         "description": "原子遗忘延迟(天)",
@@ -1020,7 +1325,8 @@
           "min": 1.0,
           "max": 90.0,
           "step": 0.1
-        }
+        },
+        "invisible": true
       },
       "atom_purge_delay_days": {
         "description": "遗忘原子物理清理延迟(天)",
@@ -1031,7 +1337,8 @@
           "min": 1.0,
           "max": 365.0,
           "step": 0.1
-        }
+        },
+        "invisible": true
       },
       "max_edge_entries_per_memory": {
         "description": "单条记忆最多索引关系数",
@@ -1042,21 +1349,25 @@
           "min": 0,
           "max": 1000,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "graph_evidence_enabled": {
         "type": "bool",
         "description": "图关系证据评分",
         "default": false,
-        "hint": "图关系证据评分"
+        "hint": "图关系证据评分",
+        "invisible": true
       },
       "graph_evidence_min_support": {
         "type": "float",
         "description": "图关系最小证据支持",
         "default": 0.5,
-        "hint": "图关系最小证据支持"
+        "hint": "图关系最小证据支持",
+        "invisible": true
       }
-    }
+    },
+    "invisible": false
   },
   "identity_settings": {
     "description": "身份标识与人名锚定",
@@ -1067,13 +1378,15 @@
         "description": "在事实中锚定账号",
         "hint": "把关键事实里的人名改写成「昵称#账号尾号」，例如「爱丽丝」→「爱丽丝#4778」。事实节点按文本做主键，不锚定时两个同名的不同账号会共用一个节点，导致 A 做的事被算到 B 头上。注入给模型的摘要与原始对话不受影响。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "anchor_format": {
         "description": "锚定写法模板",
         "hint": "锚定后的人名格式，必须同时包含 {name} 和 {tail} 两个占位符。填错会自动回退成默认值。",
         "type": "string",
-        "default": "{name}#{tail}"
+        "default": "{name}#{tail}",
+        "invisible": true
       },
       "anchor_tail_length": {
         "description": "锚点取 ID 末尾位数",
@@ -1084,7 +1397,8 @@
           "min": 0,
           "max": 32,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "alias_max_per_identity": {
         "description": "每人保留历史昵称数",
@@ -1095,7 +1409,8 @@
           "min": 1,
           "max": 500,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "alias_cache_max": {
         "description": "别名内存快照上限",
@@ -1106,7 +1421,8 @@
           "min": 0,
           "max": 200000,
           "step": 100
-        }
+        },
+        "invisible": true
       },
       "alias_cache_ttl_seconds": {
         "description": "别名快照刷新间隔",
@@ -1117,25 +1433,29 @@
           "min": 0,
           "max": 86400,
           "step": 30
-        }
+        },
+        "invisible": true
       },
       "alias_query_expansion": {
         "description": "用旧昵称扩展检索",
         "hint": "检索时如果问题里出现了某人的旧昵称，自动把该账号的其它昵称一并加入关键词条件，避免改名后搜不到。关闭则只按字面检索。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "alias_backfill_on_start": {
         "description": "首次启动回填别名",
         "hint": "别名表为空时，从已有记忆的元数据里分批回填历史昵称，让旧数据也能享受身份识别。只在第一次启动时跑一次。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "identity_guard_enabled": {
         "description": "启用身份守卫",
         "hint": "过滤掉会污染记忆的身份数据：缺少账号 ID 的条目、把会话 ID 误当人的条目，并把机器人自己的多个自称归一成同一个名字。建议保持开启。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "identity_guard_max_tracked": {
         "description": "守卫跟踪账号上限",
@@ -1146,7 +1466,8 @@
           "min": 16,
           "max": 100000,
           "step": 16
-        }
+        },
+        "invisible": true
       },
       "max_distinct_names_per_identity": {
         "description": "改名不稳定阈值",
@@ -1157,7 +1478,8 @@
           "min": 2,
           "max": 200,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "name_stability_window_hours": {
         "description": "改名观察窗口",
@@ -1168,9 +1490,11 @@
           "min": 0.1,
           "max": 8760,
           "step": 1
-        }
+        },
+        "invisible": true
       }
-    }
+    },
+    "invisible": true
   },
   "migration_settings": {
     "description": "数据库迁移",
@@ -1181,27 +1505,32 @@
         "description": "自动迁移",
         "hint": "插件启动时自动检测并升级旧版本数据库。建议保持开启。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "create_backup": {
         "description": "迁移前自动备份",
         "hint": "执行数据库迁移前自动创建备份文件，防止迁移失败导致数据丢失。建议保持开启。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "auto_import_legacy": {
         "description": "自动导入旧插件数据",
         "hint": "首次启动时，如果本插件数据目录还是空的、而旧插件 LivingMemory 的数据目录存在，就自动把数据整体搬过来（只复制，不删除旧目录）。迁移完成后可以关掉。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "legacy_plugin_name": {
         "description": "旧插件数据目录名",
         "hint": "自动导入和 /anam migrate 命令读取的旧插件数据目录名。留空则自动探测 astrbot_plugin_livingmemory 与 astrbot_plugin_LivingMemory。",
         "type": "string",
-        "default": "astrbot_plugin_livingmemory"
+        "default": "astrbot_plugin_livingmemory",
+        "invisible": true
       }
-    }
+    },
+    "invisible": true
   },
   "index_rebuild_settings": {
     "description": "索引重建",
@@ -1217,7 +1546,8 @@
           "min": 1,
           "max": 500,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "embedding_batch_size": {
         "description": "Embedding 批量",
@@ -1228,7 +1558,8 @@
           "min": 1,
           "max": 256,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "tasks_limit": {
         "description": "Embedding 并发",
@@ -1239,7 +1570,8 @@
           "min": 1,
           "max": 8,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "max_retries": {
         "description": "批次重试次数",
@@ -1250,7 +1582,8 @@
           "min": 1,
           "max": 8,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "retry_base_delay": {
         "description": "重试等待秒数",
@@ -1261,7 +1594,8 @@
           "min": 0.0,
           "max": 60.0,
           "step": 0.1
-        }
+        },
+        "invisible": true
       },
       "batch_delay": {
         "description": "读取批次间隔秒数",
@@ -1272,7 +1606,8 @@
           "min": 0.0,
           "max": 10.0,
           "step": 0.1
-        }
+        },
+        "invisible": true
       },
       "request_delay": {
         "description": "Embedding 请求间隔秒数",
@@ -1283,7 +1618,8 @@
           "min": 0.0,
           "max": 60.0,
           "step": 0.1
-        }
+        },
+        "invisible": true
       },
       "max_failure_ratio": {
         "description": "允许失败比例",
@@ -1294,9 +1630,11 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       }
-    }
+    },
+    "invisible": true
   },
   "backup_settings": {
     "description": "定期备份",
@@ -1307,7 +1645,8 @@
         "description": "启用每日自动备份",
         "hint": "每日衰减任务执行后自动备份数据库。建议开启。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": false
       },
       "keep_days": {
         "description": "备份保留天数",
@@ -1318,7 +1657,8 @@
           "min": 1,
           "max": 365,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "max_keep": {
         "description": "备份最多保留份数",
@@ -1329,7 +1669,8 @@
           "min": 1,
           "max": 50,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "max_total_size_mb": {
         "description": "备份总体积上限 (MB)",
@@ -1340,7 +1681,8 @@
           "min": 64,
           "max": 102400,
           "step": 64
-        }
+        },
+        "invisible": true
       },
       "skip_if_larger_than_mb": {
         "description": "跳过备份的数据库体积阈值 (MB)",
@@ -1351,9 +1693,11 @@
           "min": 0,
           "max": 102400,
           "step": 64
-        }
+        },
+        "invisible": true
       }
-    }
+    },
+    "invisible": false
   },
   "storage_maintenance": {
     "description": "存储维护",
@@ -1364,7 +1708,8 @@
         "description": "自动清理写操作日志",
         "hint": "每日维护时清理已完成/已失败的写操作日志。实测旧数据这张表占了 24 MB，而真实记忆正文只有 12 MB。建议保持开启。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "write_ops_keep_days": {
         "description": "写操作日志保留天数",
@@ -1375,7 +1720,8 @@
           "min": 0,
           "max": 365,
           "step": 0.5
-        }
+        },
+        "invisible": true
       },
       "write_ops_keep_max": {
         "description": "写操作日志保留条数上限",
@@ -1386,7 +1732,8 @@
           "min": 0,
           "max": 1000000,
           "step": 100
-        }
+        },
+        "invisible": true
       },
       "write_ops_failed_keep_days": {
         "description": "失败写操作日志保留天数",
@@ -1397,19 +1744,22 @@
           "min": 0,
           "max": 365,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "daily_vacuum": {
         "description": "每日执行 VACUUM 压实",
         "hint": "VACUUM 能把删除留下的空洞真正还给磁盘，但需要与数据库等大的临时空间、且执行期间会锁库。默认关闭，需要时用 /anam vacuum 手动执行。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": true
       },
       "graph_prune_orphans": {
         "description": "清理图谱孤儿数据",
         "hint": "清理已删除记忆残留的图谱节点、关系和索引条目。默认关闭，确认迁移无误后再开启。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": true
       },
       "sqlite_busy_timeout_seconds": {
         "description": "SQLite 锁等待上限（秒）",
@@ -1420,7 +1770,8 @@
           "min": 1.0,
           "max": 300.0,
           "step": 0.5
-        }
+        },
+        "invisible": true
       },
       "sqlite_lock_retries": {
         "description": "SQLite 锁冲突重试次数",
@@ -1431,7 +1782,8 @@
           "min": 0,
           "max": 10,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "sqlite_lock_retry_delay_seconds": {
         "description": "SQLite 重试初始退避（秒）",
@@ -1442,9 +1794,11 @@
           "min": 0.01,
           "max": 2.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       }
-    }
+    },
+    "invisible": true
   },
   "forgetting_agent": {
     "description": "自动清理设置",
@@ -1455,13 +1809,15 @@
         "description": "启用每日自动清理",
         "hint": "每日重要性衰减后自动清理符合条件的旧记忆。",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
       },
       "auto_archived_enabled": {
         "description": "自动归档而非删除",
         "hint": "开启后，自动清理候选会从检索索引移除并保留为 archived 文档，可在 Dashboard 中恢复。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": true
       },
       "cleanup_days_threshold": {
         "description": "清理天数阈值（天）",
@@ -1472,7 +1828,8 @@
           "min": 1,
           "max": 3650,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "cleanup_importance_threshold": {
         "description": "清理重要性阈值",
@@ -1483,9 +1840,11 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       }
-    }
+    },
+    "invisible": true
   },
   "memory_consolidation": {
     "description": "记忆库定期整合",
@@ -1496,7 +1855,8 @@
         "description": "启用记忆库定期整合",
         "hint": "开启后按触发方式自动聚合符合条件的零散记忆。建议在记忆库较大时开启。",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": true
       },
       "trigger": {
         "description": "触发方式",
@@ -1506,7 +1866,8 @@
           "daily",
           "reflection"
         ],
-        "default": "daily"
+        "default": "daily",
+        "invisible": true
       },
       "granularity": {
         "description": "聚合粒度",
@@ -1516,7 +1877,8 @@
           "session",
           "semantic"
         ],
-        "default": "session"
+        "default": "session",
+        "invisible": true
       },
       "keep_original": {
         "description": "整合后旧记忆的处理",
@@ -1526,7 +1888,8 @@
           "archive",
           "delete"
         ],
-        "default": "archive"
+        "default": "archive",
+        "invisible": true
       },
       "min_memories_per_group": {
         "description": "每组最少记忆数",
@@ -1537,7 +1900,8 @@
           "min": 2,
           "max": 50,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "min_age_days": {
         "description": "最小记忆年龄（天）",
@@ -1548,7 +1912,8 @@
           "min": 0,
           "max": 3650,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "max_importance": {
         "description": "最大重要性",
@@ -1559,7 +1924,8 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "max_groups_per_run": {
         "description": "每次最多整合组数",
@@ -1570,7 +1936,8 @@
           "min": 1,
           "max": 100,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "semantic_similarity_threshold": {
         "description": "语义聚类相似度阈值",
@@ -1581,7 +1948,8 @@
           "min": 0.0,
           "max": 1.0,
           "step": 0.01
-        }
+        },
+        "invisible": true
       },
       "max_candidates": {
         "description": "候选记忆条数上限",
@@ -1592,7 +1960,8 @@
           "min": 1,
           "max": 100000,
           "step": 50
-        }
+        },
+        "invisible": true
       },
       "max_group_size": {
         "description": "单组最多记忆条数",
@@ -1603,7 +1972,8 @@
           "min": 2,
           "max": 100,
           "step": 1
-        }
+        },
+        "invisible": true
       },
       "min_run_interval_hours": {
         "description": "最小运行间隔（小时）",
@@ -1614,7 +1984,8 @@
           "min": 0,
           "max": 168,
           "step": 0.5
-        }
+        },
+        "invisible": true
       },
       "merge_input_char_budget": {
         "description": "合并提示词字符预算",
@@ -1625,9 +1996,11 @@
           "min": 1000,
           "max": 200000,
           "step": 500
-        }
+        },
+        "invisible": true
       }
-    }
+    },
+    "invisible": true
   },
   "memory_administration": {
     "type": "object",
@@ -1637,93 +2010,116 @@
         "type": "bool",
         "description": "启用整次删除恢复",
         "default": true,
-        "hint": "启用整次删除恢复"
+        "hint": "启用整次删除恢复",
+        "invisible": true
       },
       "correction_enabled": {
         "type": "bool",
         "description": "启用纠正预览与回滚",
         "default": true,
-        "hint": "启用纠正预览与回滚"
+        "hint": "启用纠正预览与回滚",
+        "invisible": true
       },
       "import_enabled": {
         "type": "bool",
         "description": "启用导入任务",
         "default": true,
-        "hint": "启用导入任务"
+        "hint": "启用导入任务",
+        "invisible": true
       },
       "evaluation_enabled": {
         "type": "bool",
         "description": "启用固定查询评测",
         "default": true,
-        "hint": "启用固定查询评测"
+        "hint": "启用固定查询评测",
+        "invisible": true
       },
       "episode_enabled": {
         "type": "bool",
         "description": "允许事件生成任务",
         "default": true,
-        "hint": "允许事件生成任务"
+        "hint": "允许事件生成任务",
+        "invisible": true
       },
       "projection_enabled": {
         "type": "bool",
         "description": "允许版本化索引同步任务",
         "default": true,
-        "hint": "允许版本化索引同步任务"
+        "hint": "允许版本化索引同步任务",
+        "invisible": true
       },
       "retention_days": {
         "type": "int",
         "description": "恢复与计划保留期（天）",
         "default": 30,
-        "hint": "恢复与计划保留期（天）"
+        "hint": "恢复与计划保留期（天）",
+        "invisible": true
       },
       "max_records": {
         "type": "int",
         "description": "任务与操作记录容量",
         "default": 500,
-        "hint": "任务与操作记录容量"
+        "hint": "任务与操作记录容量",
+        "invisible": true
       },
       "max_snapshot_kib": {
         "type": "int",
         "description": "单条恢复快照上限（KiB）",
         "default": 1024,
-        "hint": "单条恢复快照上限（KiB）"
+        "hint": "单条恢复快照上限（KiB）",
+        "invisible": true
       },
       "max_job_mib": {
         "type": "int",
         "description": "单任务输入上限（MiB）",
         "default": 5,
-        "hint": "单任务输入上限（MiB）"
+        "hint": "单任务输入上限（MiB）",
+        "invisible": true
       },
       "import_chunk_chars": {
         "type": "int",
         "description": "文本导入每块字符数",
         "default": 2000,
-        "hint": "文本导入每块字符数"
+        "hint": "文本导入每块字符数",
+        "invisible": true
       },
       "max_import_chunks": {
         "type": "int",
         "description": "单次导入最多分块",
         "default": 1000,
-        "hint": "单次导入最多分块"
+        "hint": "单次导入最多分块",
+        "invisible": true
       },
       "llm_timeout_seconds": {
         "type": "int",
         "description": "生成任务超时（秒）",
         "default": 45,
-        "hint": "生成任务超时（秒）"
+        "hint": "生成任务超时（秒）",
+        "invisible": true
       },
       "evaluation_timeout_seconds": {
         "type": "int",
         "description": "单条评测超时（秒）",
         "default": 10,
-        "hint": "单条评测超时（秒）"
+        "hint": "单条评测超时（秒）",
+        "invisible": true
       },
       "max_storage_mib": {
         "type": "int",
         "description": "管理日志、任务、快照与事件总容量（MiB）",
         "default": 128,
-        "hint": "达到容量后需清理已完成记录，保留中的恢复数据不会自动丢弃。"
+        "hint": "达到容量后需清理已完成记录，保留中的恢复数据不会自动丢弃。",
+        "invisible": true
+      },
+      "merge_enabled": {
+        "description": "启用指定记忆合并",
+        "type": "bool",
+        "default": true,
+        "hint": "预览后确认执行，归档原记忆并保留可撤销记录。",
+        "invisible": true
       }
-    }
+    },
+    "invisible": true
   },
   "episodic_memory": {
     "type": "object",
@@ -1733,32 +2129,66 @@
         "type": "bool",
         "description": "启用事件记忆（按需生成）",
         "default": false,
-        "hint": "启用事件记忆（按需生成）"
+        "hint": "启用事件记忆（按需生成）",
+        "invisible": true
       },
       "max_members": {
         "type": "int",
         "description": "每个事件最多来源记忆",
         "default": 30,
-        "hint": "每个事件最多来源记忆"
+        "hint": "每个事件最多来源记忆",
+        "invisible": true
       },
       "max_input_chars": {
         "type": "int",
         "description": "事件生成输入字符预算",
         "default": 12000,
-        "hint": "事件生成输入字符预算"
+        "hint": "事件生成输入字符预算",
+        "invisible": true
       },
       "recall_scan_limit": {
         "type": "int",
         "description": "事件召回扫描上限",
         "default": 30,
-        "hint": "事件召回扫描上限"
+        "hint": "事件召回扫描上限",
+        "invisible": true
       },
       "max_injection_chars": {
         "type": "int",
         "description": "事件注入字符预算",
         "default": 2000,
-        "hint": "事件注入字符预算"
+        "hint": "事件注入字符预算",
+        "invisible": true
       }
-    }
+    },
+    "invisible": true
+  },
+  "session_policy": {
+    "description": "按群／私聊覆盖",
+    "type": "object",
+    "items": {
+      "overrides": {
+        "description": "会话单独设置",
+        "type": "list",
+        "default": [],
+        "hint": "JSON 数组，每项包含 session_id（完整来源 ID）和 settings（配置键到值）。仅允许图片召回、追问接续和空闲总结部分选项；不支持通配符。",
+        "invisible": true
+      }
+    },
+    "invisible": true
+  },
+  "plugin_service": {
+    "description": "跨插件只读服务",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "启用跨插件只读服务",
+        "type": "bool",
+        "default": false,
+        "hint": "需要 AstrBot 4.30.4+，重载后注册。每个调用仍需管理员颁发并可撤销的精确会话授权。",
+        "invisible": true
+      }
+    },
+    "invisible": true
   }
 }

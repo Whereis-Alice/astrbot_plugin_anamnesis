@@ -5,6 +5,7 @@
 
 import asyncio
 import re
+from os import PathLike
 from typing import Any
 
 from astrbot.api import logger
@@ -99,6 +100,14 @@ class EventHandler:
             consolidation_manager,
             user_profile_manager,
         )
+        from .managers.summary_runtime import SummaryRuntimeManager
+        data_dir = getattr(memory_engine, "db_path", None)
+        if isinstance(data_dir, (str, PathLike)) and data_dir:
+            from pathlib import Path
+            data_dir = Path(data_dir).parent
+        else:
+            data_dir = None
+        self.summary_runtime = SummaryRuntimeManager(self._memory_reflection, data_dir)
 
     async def handle_all_group_messages(self, event: AstrMessageEvent):
         """Capture all group messages for memory storage"""
@@ -120,6 +129,7 @@ class EventHandler:
         if not session_id:
             return
         try:
+            self._memory_recall.clear_recall_state(session_id)
             await self.conversation_manager.clear_session(session_id)
             logger.info(f"[{session_id}] 已同步清空插件会话上下文（/reset 或 /new）")
         except Exception as e:
@@ -129,6 +139,8 @@ class EventHandler:
         """关闭事件处理器，限时等待存储任务，超时后取消。"""
         self._shutting_down = True
         self._memory_reflection.set_shutting_down(True)
+        self._memory_recall.clear_recall_state()
+        await self.summary_runtime.stop()
         tasks = list(self._storage_tasks)
         pending = [task for task in tasks if not task.done()]
         if pending:

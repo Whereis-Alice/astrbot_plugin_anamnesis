@@ -10,6 +10,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ..faiss_async_persist import get_async_persister
 from ..recall_persona import is_null_persona_filter, persona_filter_requested
 from .query_text import query_char_limit
 from .vector_search import retrieve_vectors
@@ -81,7 +82,10 @@ async def _delete_astrbot_document_batch(storage, document_ids: list[str]) -> bo
     if not callable(delete_fts):
         return False
     try:
-        from astrbot.core.db.vec_db.faiss_impl.document_storage import Document, DocumentStorage
+        from astrbot.core.db.vec_db.faiss_impl.document_storage import (
+            Document,
+            DocumentStorage,
+        )
         from sqlalchemy import delete, select
         from sqlmodel import col
     except ImportError:
@@ -463,7 +467,21 @@ class VectorRetriever:
         if len(unique_ids) < 2:
             return []
 
-        index = self.faiss_db.embedding_storage.index
+        storage = self.faiss_db.embedding_storage
+        persister = get_async_persister(storage)
+        if persister is not None and callable(
+            getattr(persister, "run_index_search", None)
+        ):
+            pairs = await persister.run_index_search(
+                self._find_similar_pairs_sync,
+                unique_ids,
+                threshold,
+                k,
+                batch_size,
+            )
+            return pairs or []
+
+        index = storage.index
         if index is None:
             return []
 

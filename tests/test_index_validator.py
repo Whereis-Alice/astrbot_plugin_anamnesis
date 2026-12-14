@@ -446,6 +446,62 @@ async def test_provider_fingerprint_detects_same_dimension_model_change(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_query_prefix_does_not_invalidate_document_vectors(tmp_path: Path):
+    from astrbot_plugin_anamnesis.core.embedding_adapter import PrefixEmbeddingProvider
+
+    db_path, index_path = tmp_path / "query-prefix.db", tmp_path / "query-prefix.index"
+    _prepare_db(db_path, count=1)
+    base = _DummyEmbeddingProvider()
+    base.model = "same-model"
+    base.provider_config = {"id": "provider"}
+    plain = _DummyMemoryEngine(db_path, index_path, base)
+    prefixed = _DummyMemoryEngine(db_path, index_path, PrefixEmbeddingProvider(base, "query: ", ""))
+    validator_plain = IndexValidator(str(db_path), plain.faiss_db)
+    validator_prefixed = IndexValidator(str(db_path), prefixed.faiss_db)
+
+    assert validator_plain.get_provider_fingerprint() == validator_prefixed.get_provider_fingerprint()
+    assert await validator_plain.provider_fingerprint_changed() is False
+    assert await validator_prefixed.provider_fingerprint_changed() is False
+
+
+@pytest.mark.asyncio
+async def test_document_prefix_invalidates_existing_vectors_and_is_fingerprinted(tmp_path: Path):
+    from astrbot_plugin_anamnesis.core.embedding_adapter import PrefixEmbeddingProvider
+
+    db_path, index_path = tmp_path / "document-prefix.db", tmp_path / "document-prefix.index"
+    _prepare_db(db_path, count=1)
+    base = _DummyEmbeddingProvider()
+    base.model = "same-model"
+    base.provider_config = {"id": "provider"}
+    old_engine = _DummyMemoryEngine(db_path, index_path, base)
+    new_engine = _DummyMemoryEngine(db_path, index_path, PrefixEmbeddingProvider(base, "", "passage: "))
+    old_validator = IndexValidator(str(db_path), old_engine.faiss_db)
+    new_validator = IndexValidator(str(db_path), new_engine.faiss_db)
+
+    assert await old_validator.provider_fingerprint_changed() is False
+    assert old_validator.get_provider_fingerprint() != new_validator.get_provider_fingerprint()
+    assert await new_validator.provider_fingerprint_changed() is True
+
+
+@pytest.mark.asyncio
+async def test_legacy_index_is_not_adopted_when_document_prefix_is_configured(tmp_path: Path):
+    from astrbot_plugin_anamnesis.core.embedding_adapter import PrefixEmbeddingProvider
+
+    db_path, index_path = tmp_path / "legacy-document-prefix.db", tmp_path / "legacy-document-prefix.index"
+    _prepare_db(db_path, count=1)
+    base = _DummyEmbeddingProvider()
+    base.model = "same-model"
+    base.provider_config = {"id": "provider"}
+    engine = _DummyMemoryEngine(db_path, index_path, PrefixEmbeddingProvider(base, "", "passage: "))
+    validator = IndexValidator(str(db_path), engine.faiss_db)
+
+    assert await validator.provider_fingerprint_changed() is True
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT value FROM migration_status WHERE key = ?", ("document_vector_provider_fingerprint",)).fetchone()
+    assert row is None
+
+
+@pytest.mark.asyncio
 async def test_provider_change_forces_full_vector_generation(tmp_path: Path):
     db_path = tmp_path / "memory.db"
     index_path = tmp_path / "memory.index"

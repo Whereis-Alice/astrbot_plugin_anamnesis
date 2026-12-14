@@ -11,7 +11,6 @@ from pathlib import Path
 import faiss
 import numpy as np
 import pytest
-
 from astrbot_plugin_anamnesis.core import faiss_async_persist
 from astrbot_plugin_anamnesis.core.faiss_async_persist import (
     get_async_persister,
@@ -319,3 +318,140 @@ async def test_cancelled_close_can_be_awaited_again_until_executor_is_closed(tmp
         # Keep the failing baseline regression from leaking its native worker.
         if not persister._executor._shutdown:
             await asyncio.to_thread(persister._executor.shutdown, True)
+
+
+def test_search_worker_initializes_faiss_with_one_openmp_thread(monkeypatch):
+    setter = faiss.omp_set_num_threads
+    calls = []
+    monkeypatch.setattr(faiss, "omp_set_num_threads", lambda value: calls.append(value))
+
+    faiss_async_persist._initialize_search_worker()
+
+    assert calls == [1]
+    monkeypatch.setattr(faiss, "omp_set_num_threads", setter)
+
+
+@pytest.mark.asyncio
+async def test_search_uses_its_bounded_executor_and_worker_initializer(
+    tmp_path, monkeypatch
+):
+    initialized = []
+    monkeypatch.setattr(
+        faiss_async_persist,
+        "_initialize_search_worker",
+        lambda: initialized.append(threading.get_ident()),
+    )
+    storage = _make_storage(tmp_path)
+    _add_vectors(storage, 0, 4)
+    persister = install_async_persist(storage)
+    assert persister is not None
+    try:
+        assert persister._search_executor._max_workers == 2
+        query = np.ones(storage.dimension, dtype=np.float32)
+        distances, ids = await persister.search(query, 2)
+        worker_id = await persister.run_index_search(
+            lambda index: threading.get_ident()
+        )
+
+        assert distances.shape == (1, 2)
+        assert ids.shape == (1, 2)
+        assert worker_id != threading.get_ident()
+        assert initialized == [worker_id]
+        assert persister._search_executor is not persister._executor
+    finally:
+        await persister.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_search_keeps_mutation_lock_until_native_worker_finishes(
+    tmp_path,
+):
+    storage = _make_storage(tmp_path)
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+
+    class BlockingIndex:
+        ntotal = 2
+
+        def search(self, vector, k):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise TimeoutError("test search worker not released")
+            return (
+                np.zeros((1, k), dtype=np.float32),
+                np.arange(k, dtype=np.int64).reshape(1, -1),
+            )
+
+    storage.index = BlockingIndex()
+    persister = install_async_persist(storage)
+    assert persister is not None
+    search = asyncio.create_task(
+        persister.search(np.zeros(storage.dimension, dtype=np.float32), 1)
+    )
+    mutation = None
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        search.cancel()
+        await asyncio.sleep(0)
+        assert not search.done()
+        assert persister._mutation_lock.locked()
+
+        async def mutate():
+            async with persister._mutation_lock:
+                return "mutation ran"
+
+        mutation = asyncio.create_task(mutate())
+        await asyncio.sleep(0.02)
+        assert not mutation.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(search, 2)
+        assert await asyncio.wait_for(mutation, 2) == "mutation ran"
+    finally:
+        release.set()
+        if mutation is not None:
+            await asyncio.gather(mutation, return_exceptions=True)
+        await asyncio.gather(search, return_exceptions=True)
+        await persister.aclose()
+
+
+@pytest.mark.asyncio
+async def test_close_waits_for_search_worker_then_shuts_both_executors(tmp_path):
+    storage = _make_storage(tmp_path)
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+
+    class BlockingIndex:
+        ntotal = 1
+
+        def search(self, vector, k):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise TimeoutError("test search worker not released")
+            return np.zeros((1, k), dtype=np.float32), np.zeros((1, k), dtype=np.int64)
+
+    storage.index = BlockingIndex()
+    persister = install_async_persist(storage)
+    assert persister is not None
+    search = asyncio.create_task(
+        persister.search(np.zeros(storage.dimension, dtype=np.float32), 1)
+    )
+    closing = None
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        closing = asyncio.create_task(persister.aclose())
+        await asyncio.sleep(0.02)
+        assert not closing.done()
+        with pytest.raises(RuntimeError, match="persister is closed"):
+            await persister.search(np.zeros(storage.dimension, dtype=np.float32), 1)
+        release.set()
+        await asyncio.wait_for(search, 2)
+        await asyncio.wait_for(closing, 2)
+        assert persister._executor._shutdown
+        assert persister._search_executor._shutdown
+    finally:
+        release.set()
+        await asyncio.gather(search, return_exceptions=True)
+        if closing is not None:
+            await asyncio.gather(closing, return_exceptions=True)
+        await persister.aclose()

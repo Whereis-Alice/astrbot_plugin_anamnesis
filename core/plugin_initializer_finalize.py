@@ -16,6 +16,7 @@ from ..storage.conversation_store import ConversationStore
 from ..storage.db_migration import DBMigration
 from .base.exceptions import InitializationError, ProviderNotReadyError
 from .faiss_async_persist import install_async_persist
+from .embedding_adapter import embedding_provider_for_plugin
 from .managers.consolidation_manager import MemoryConsolidationManager
 from .managers.conversation_manager import ConversationManager
 from .managers.memory_engine import MemoryEngine
@@ -48,6 +49,9 @@ class InitializerFinalizeMixin:
                 raise ProviderNotReadyError("LLM Provider 未初始化或类型不正确")
 
             faiss_vec_db_cls = await asyncio.to_thread(self._load_faiss_vec_db_class)
+            plugin_embedding_provider = embedding_provider_for_plugin(
+                self.embedding_provider, self.config_manager
+            )
 
             # 检查索引文件维度与当前 embedding provider 维度是否一致
             await self._check_and_fix_dimension_mismatch(str(index_path))
@@ -59,7 +63,7 @@ class InitializerFinalizeMixin:
             self.db = faiss_vec_db_cls(
                 str(db_path),
                 str(index_path),
-                self.embedding_provider,
+                plugin_embedding_provider,
             )
             await self.db.initialize()
             self.graph_db = None
@@ -67,7 +71,7 @@ class InitializerFinalizeMixin:
                 self.graph_db = faiss_vec_db_cls(
                     str(graph_doc_path),
                     str(graph_index_path),
-                    self.embedding_provider,
+                    plugin_embedding_provider,
                 )
                 await self.graph_db.initialize()
             logger.info(f"数据库已初始化。数据目录: {self.data_dir}")

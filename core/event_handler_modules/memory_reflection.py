@@ -71,6 +71,7 @@ class MemoryReflection:
         self.consolidation_manager = consolidation_manager
         self.user_profile_manager = user_profile_manager
         self._shutting_down = False
+        self.summary_runtime = None
 
     def _schedule_consolidation(self) -> None:
         """反思触发时在后台顺带检查记忆整合（带冷却，不会频繁执行）。"""
@@ -191,6 +192,10 @@ class MemoryReflection:
             # 使用实际消息数量
             total_messages = actual_message_count
             expected_revision = await self._read_revision(session_id)
+            if self.summary_runtime is not None:
+                await self.summary_runtime.remember_boundary(
+                    event, added_response, total_messages, expected_revision
+                )
 
             # 检查是否满足总结条件
             trigger_rounds = self.config_manager.get(
@@ -408,16 +413,21 @@ class MemoryReflection:
             idle_gap_minutes=self.config_manager.get("reflection_engine.idle_gap_minutes", 180),
             tz=get_now_datetime_from_context(self.context).tzinfo,
         )
-        for start, end in windows:
+        progress = kwargs.pop("progress", None)
+        for index, (start, end) in enumerate(windows):
+            if progress:
+                progress(stage="summarizing", completed_windows=index, total_windows=len(windows))
             if not await self._revision_valid(session_id, kwargs.get("expected_revision")):
                 break
-            await self._storage_task(session_id, history_messages[start:end], persona_id,
+            result = await self._storage_task(session_id, history_messages[start:end], persona_id,
                                      start_index + start, start_index + end, retry_count, **kwargs)
+            if progress and result and result.get("status") == "completed":
+                progress(stage="window_completed", completed_windows=index + 1, total_windows=len(windows))
             if not await self._revision_valid(session_id, kwargs.get("expected_revision")):
                 break
-            progress = await self.conversation_manager.get_session_metadata(
+            cursor = await self.conversation_manager.get_session_metadata(
                 session_id, "last_summarized_index", 0)
-            if not isinstance(progress, int) or progress < start_index + end:
+            if not isinstance(cursor, int) or cursor < start_index + end:
                 break  # Retry a failed window before advancing into later windows.
             retry_count = 0  # A failure in a later window starts its own retry budget.
 
@@ -432,6 +442,9 @@ class MemoryReflection:
         memory_scope: str | None | object = _DEFAULT_MEMORY_SCOPE,
         event: AstrMessageEvent | None = None,
         expected_revision: int | None = None,
+        force: bool = False,
+        progress=None,
+        trigger: str = "reflection",
     ):
         """后台存储任务"""
         from ..utils import OperationContext
@@ -456,7 +469,7 @@ class MemoryReflection:
                 except (TypeError, ValueError):
                     summarized_index = 0
 
-                if summarized_index >= end_index:
+                if summarized_index >= end_index and not force:
                     logger.info(
                         f"[{session_id}] 检测到过期总结任务，跳过: "
                         f"current={summarized_index}, target_end={end_index}"
@@ -464,9 +477,8 @@ class MemoryReflection:
                     return
 
                 # 判断是否为群聊
-                is_group_chat = bool(
-                    history_messages[0].group_id if history_messages else False
-                )
+                first = history_messages[0] if history_messages else None
+                is_group_chat = bool(first.get("group_id") if isinstance(first, dict) else getattr(first, "group_id", None))
                 # 备用判断：从 session_id 解析（防御性编程）
                 if not is_group_chat and "GroupMessage" in session_id:
                     is_group_chat = True
@@ -492,6 +504,8 @@ class MemoryReflection:
                     return
 
                 try:
+                    if progress:
+                        progress(stage="summarizing")
                     logger.info(
                         f"[{session_id}] 调用 MemoryProcessor 处理 {len(history_messages)} 条消息"
                     )
@@ -518,6 +532,7 @@ class MemoryReflection:
                         "start_index": start_index,
                         "end_index": end_index,
                         "message_count": end_index - start_index,
+                        "triggered_by": trigger,
                     }
                     metadata["source_session_id"] = session_id
                     metadata.update(group_metadata_from_messages(history_messages))
@@ -552,103 +567,42 @@ class MemoryReflection:
 
                 if not await self._revision_valid(session_id, expected_revision):
                     return
-                # 正常流程：添加到记忆引擎
-                if self.memory_engine:
-                    source_threshold = float(
-                        self.config_manager.get(
-                            "reflection_engine.source_retention_importance_threshold",
-                            0.8,
-                        )
-                    )
-                    source_messages = (
-                        serialize_source_messages(history_messages)
-                        if importance >= source_threshold
-                        else None
-                    )
-                    write_kwargs = dict(
-                        content=content,
-                        session_id=memory_scope,
-                        persona_id=persona_id,
-                        importance=importance,
-                        metadata=metadata,
-                        atoms=atoms,
-                        source_messages=source_messages,
-                    )
-                    previous_write = None
-                    if self.config_manager.get("reflection_engine.dedup_enabled", False):
-                        memory_id, previous_write = await self.memory_engine.add_memory_conservatively(
-                            threshold=self.config_manager.get("reflection_engine.dedup_similarity_threshold", .97),
-                            candidate_count=self.config_manager.get("reflection_engine.dedup_candidate_count", 10),
-                            **write_kwargs)
-                    else:
-                        memory_id = await self.memory_engine.add_memory(**write_kwargs)
-                    if memory_id is None:
-                        raise RuntimeError("记忆写入未返回 ID，不能推进总结进度")
-                    if not await self._revision_valid(session_id, expected_revision):
-                        await self.memory_engine.undo_summary_write(memory_id, previous_write)
-                        return
-
-                    logger.info(
-                        f"[{session_id}] 成功存储对话记忆（{len(history_messages)}条消息，重要性={importance:.2f}）"
-                    )
-
-                    if previous_write is None and self.user_profile_manager is not None and event is not None and memory_id is not None:
-                        try:
-                            await self.user_profile_manager.update_from_messages(
-                                event,
-                                history_messages,
-                                self.memory_processor,
-                                source_memory_id=memory_id,
-                            )
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:
-                            # 普通记忆已落盘，档案提取失败不可重试整个总结窗口。
-                            logger.warning(
-                                "[%s] 用户档案提取失败，已保留普通记忆",
-                                session_id,
-                                exc_info=True,
-                            )
-
-                    if not await self._revision_valid(session_id, expected_revision):
-                        await self.memory_engine.undo_summary_write(memory_id, previous_write)
-                        return
-
-                # 成功：更新已总结的位置，清除待处理记录
-                if self.conversation_manager:
+                if progress:
+                    progress(stage="storing")
+                source_threshold = float(self.config_manager.get(
+                    "reflection_engine.source_retention_importance_threshold", .8))
+                write_kwargs = dict(
+                    content=content, session_id=memory_scope, persona_id=persona_id,
+                    importance=importance, metadata=metadata, atoms=atoms,
+                    source_messages=serialize_source_messages(history_messages) if importance >= source_threshold else None,
+                )
+                # Model generation remains cancellable. Once a write begins, keep
+                # add + cursor CAS + compensation together until the outcome is known.
+                from ..managers.memory_mutation import settle_memory_mutation_task
+                finalizing = asyncio.create_task(self._finalize_summary(
+                    session_id, write_kwargs, expected_revision,
+                    max(summarized_index, end_index), progress))
+                try:
+                    result = await asyncio.shield(finalizing)
+                except asyncio.CancelledError:
+                    await settle_memory_mutation_task(finalizing)
+                    raise
+                if result is None:
+                    return
+                memory_id = result["memory_id"]
+                # Profile extraction is a separate provider call. The ordinary
+                # memory and its cursor are already committed if this is cancelled.
+                if result.pop("new_memory") and self.user_profile_manager is not None and event is not None:
                     try:
-                        committed = await self._write_summary_state(session_id,
-                            {"last_summarized_index": end_index, "pending_summary": None}, expected_revision)
-                        if not committed:
-                            if self.memory_engine:
-                                await self.memory_engine.undo_summary_write(memory_id, previous_write)
-                            return
-                        logger.info(
-                            f"[{session_id}] 更新滑动窗口位置: last_summarized_index = {end_index}"
-                        )
-                    except Exception as meta_err:
-                        logger.error(
-                            f"[{session_id}] 记忆已存储但元数据更新失败: {meta_err}。"
-                            "正在按原历史版本重试提交。",
-                            exc_info=True,
-                        )
-                        # Retry the same atomic CAS; never resurrect an old
-                        # index after the chat has been reverted or cleared.
-                        try:
-                            committed = await self._write_summary_state(session_id,
-                                {"last_summarized_index": end_index, "pending_summary": None}, expected_revision)
-                            if not committed and self.memory_engine:
-                                await self.memory_engine.undo_summary_write(memory_id, previous_write)
-                        except Exception:
-                            logger.error(
-                                f"[{session_id}] 重试元数据更新仍然失败，"
-                                "回滚本次写入以便重新总结。",
-                                exc_info=True,
-                            )
-                            if self.memory_engine:
-                                await self.memory_engine.undo_summary_write(memory_id, previous_write)
-                            await self._record_pending_summary(session_id, start_index,
-                                end_index, retry_count, expected_revision)
+                        if progress:
+                            progress(stage="profile")
+                        await self.user_profile_manager.update_from_messages(
+                            event, history_messages, self.memory_processor, source_memory_id=memory_id)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.warning("[%s] 用户档案提取失败，已保留普通记忆", session_id, exc_info=True)
+                return result
 
             except Exception as e:
                 logger.error(f"[{session_id}] 存储记忆失败: {e}", exc_info=True)
@@ -657,6 +611,42 @@ class MemoryReflection:
                 await self._record_pending_summary(
                     session_id, start_index, end_index, retry_count, expected_revision
                 )
+
+    async def _finalize_summary(self, session_id, write_kwargs, expected_revision, cursor, progress):
+        from ..managers.memory_mutation import memory_write_guard
+
+        async with memory_write_guard(self.memory_engine):
+            memory_id, previous_write, committed = None, None, False
+            try:
+                if not await self._revision_valid(session_id, expected_revision):
+                    return
+                if self.config_manager.get("reflection_engine.dedup_enabled", False):
+                    memory_id, previous_write = await self.memory_engine.add_memory_conservatively(
+                        threshold=self.config_manager.get("reflection_engine.dedup_similarity_threshold", .97),
+                        candidate_count=self.config_manager.get("reflection_engine.dedup_candidate_count", 10),
+                        **write_kwargs)
+                else:
+                    memory_id = await self.memory_engine.add_memory(**write_kwargs)
+                if memory_id is None:
+                    raise RuntimeError("记忆写入未返回 ID，不能推进总结进度")
+                if not await self._revision_valid(session_id, expected_revision):
+                    return
+                if progress:
+                    progress(stage="committing")
+                updates = {"last_summarized_index": cursor, "pending_summary": None}
+                try:
+                    committed = await self._write_summary_state(session_id, updates, expected_revision)
+                except Exception:
+                    logger.warning("[%s] 总结进度提交失败，按原历史版本重试", session_id, exc_info=True)
+                    committed = await self._write_summary_state(session_id, updates, expected_revision)
+                if committed:
+                    return {"status": "completed", "memory_id": memory_id,
+                        "end_index": cursor, "importance": write_kwargs["importance"],
+                        "topics": write_kwargs["metadata"].get("topics", []),
+                        "new_memory": previous_write is None}
+            finally:
+                if memory_id is not None and not committed:
+                    await self.memory_engine.undo_summary_write(memory_id, previous_write)
 
     async def _record_pending_summary(
         self,

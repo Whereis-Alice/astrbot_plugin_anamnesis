@@ -28,6 +28,7 @@ from .memory_mutation import (
     memory_mutation_task,
     settle_memory_mutation_task,
 )
+from .selected_merge import SelectedMergeMixin
 
 
 def fingerprint(record: dict | None) -> str:
@@ -54,7 +55,7 @@ def valid_memory_id(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-class MemoryAdministration(DeletionJobsMixin, AdministrationJobsMixin):
+class MemoryAdministration(SelectedMergeMixin, DeletionJobsMixin, AdministrationJobsMixin):
     def __init__(self, engine, config_manager, processor=None):
         self.engine, self.config, self.processor = engine, config_manager, processor
         self.store = AdministrationStore(engine.db_path, getattr(engine, "config", {}))
@@ -77,6 +78,7 @@ class MemoryAdministration(DeletionJobsMixin, AdministrationJobsMixin):
                 await self.projection.initialize()
                 await self.store.interrupt_jobs()
                 await self._reconcile_interrupted_deletions()
+                await self._reconcile_selected_merges()
                 after_id = None
                 while operations := await self.store.list_unresolved_corrections(after_id=after_id):
                     # Capture the stable page boundary before repairs change
@@ -189,6 +191,8 @@ class MemoryAdministration(DeletionJobsMixin, AdministrationJobsMixin):
             raise ValueError("恢复或确认期限已过")
         if operation["kind"] == "correction":
             self._validate_correction_log(operation)
+        if operation["kind"] == "selected_merge":
+            self._validate_selected_merge_log(operation)
         return operation
 
     @staticmethod

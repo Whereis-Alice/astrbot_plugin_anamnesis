@@ -8,6 +8,7 @@ from pathlib import Path
 
 from astrbot.api import logger
 from quart import request
+from ..settings_catalog import COMMON_SETTINGS
 
 
 class SettingsHandler:
@@ -61,6 +62,7 @@ class SettingsHandler:
                     "type": meta["type"],
                     "default": meta.get("default"),
                     "value": self._lookup(config, path, meta.get("default")),
+                    "common": path in COMMON_SETTINGS,
                 }
                 options = meta.get("options")
                 if isinstance(options, list):

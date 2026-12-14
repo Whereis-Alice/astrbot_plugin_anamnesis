@@ -123,3 +123,56 @@ test("a rejected event rebuild reports the error without changing the original r
   assert.deepEqual(page.episodes, [original]);
   assert.equal(page.busy, false);
 });
+
+test("selected merge records expose detail, active cancel and eligible rollback actions", () => {
+  const { page, elements } = setup();
+  page.records = [
+    { id: "active", kind: "selected_merge", status: "archiving", created_at: 1 },
+    { id: "preview", kind: "selected_merge", status: "preview", created_at: 2 },
+    { id: "done", kind: "selected_merge", status: "completed", expired: false, created_at: 3 },
+    { id: "retry-undo", kind: "selected_merge", status: "rollback_failed", expired: false, created_at: 4 },
+  ];
+  page.render();
+  const html = elements["admin-records"].innerHTML;
+  assert.match(html, /data-admin-action="cancel-merge" data-operation-id="active"/);
+  assert.match(html, /data-admin-action="rollback-merge" data-operation-id="done"/);
+  assert.match(html, /data-admin-action="rollback-merge" data-operation-id="retry-undo"/);
+  assert.doesNotMatch(html, /data-admin-action="rollback-merge" data-operation-id="active"/);
+  assert.doesNotMatch(html, /data-admin-action="cancel-merge" data-operation-id="preview"/);
+  assert.match(html, /data-admin-action="remove" data-operation-id="preview"/);
+});
+
+test("selected merge detail shows source evidence, output and real progress safely", async () => {
+  const calls = [];
+  const { page, elements } = setup({
+    async get(path, params) {
+      calls.push({ path, params });
+      if (path === "operations/detail") return { id: "merge-1", kind: "selected_merge", status: "archiving", created_at: 1,
+        payload: { members: [{ memory_id: 8, before: { text: "<script>old</script>" } }], summary: "<img src=x>", key_facts: ["fact"], topics: ["topic"] } };
+      return { operation_id: "merge-1", status: "archiving", phase: "archiving", total: 2, completed: 1, can_cancel: true, can_rollback: false };
+    },
+  });
+  await page.action("detail", "merge-1");
+  const html = elements["admin-detail"].innerHTML;
+  assert.deepEqual(calls.map(call => call.path), ["operations/detail", "merges/status"]);
+  assert.match(html, /1\/2/);
+  assert.match(html, /&lt;script&gt;old/);
+  assert.match(html, /&lt;img/);
+  assert.match(html, /data-admin-action="cancel-merge"/);
+});
+
+test("selected merge cancellation and rollback use merge endpoints", async () => {
+  const posts = [];
+  const { page } = setup({
+    async post(path, body) { posts.push({ path, body }); },
+    async get(path) { if (path === "operations") return []; if (path === "episodes") return []; return []; },
+  });
+  page.confirm = async () => true;
+  page.fetch = async () => {};
+  await page.action("cancel-merge", "active");
+  await page.action("rollback-merge", "done");
+  assert.deepEqual(posts, [
+    { path: "merges/cancel", body: { operation_id: "active" } },
+    { path: "merges/rollback", body: { operation_id: "done" } },
+  ]);
+});
