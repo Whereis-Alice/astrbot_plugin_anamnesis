@@ -352,5 +352,3 @@ async def test_read_reloads_memory_after_final_host_access_check(tmp_path):
 
     assert state["access_checks"] == 2
     assert rows[0]["text"] == "edited while checking host access"
-
-\n

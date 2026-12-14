@@ -158,5 +158,3 @@ async def test_read_service_manager_errors_are_reported_without_leaking_exceptio
     response = await (await client.post("/page/runtime/grants", json={
         "origin": "qq:GroupMessage:42", "persona_id": "p1"})).get_json()
     assert response == {"status": "error", "message": "操作失败，请查看插件日志"}
-
-\n
