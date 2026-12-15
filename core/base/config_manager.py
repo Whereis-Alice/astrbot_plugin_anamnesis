@@ -189,8 +189,16 @@ class ConfigManager:
             validated = validate_config(normalized).model_dump()
             raw_before = deepcopy(dict(self._raw_config))
             try:
-                self._raw_config.clear()
-                self._raw_config.update(deepcopy(validated))
+                # Preserve host extensions and untouched branches, including offline
+                # provider IDs that the current plugin version does not recognize.
+                for path in updates:
+                    *parents, key = path.split(".")
+                    target, source = self._raw_config, validated
+                    for part in parents:
+                        if not isinstance(target.get(part), dict):
+                            target[part] = {}
+                        target, source = target[part], source[part]
+                    target[key] = deepcopy(source[key])
                 save = getattr(self._raw_config, "save_config", None)
                 if callable(save):
                     save()

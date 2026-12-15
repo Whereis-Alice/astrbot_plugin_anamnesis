@@ -18,7 +18,7 @@ if(!process.env.DASHBOARD_BASE_URL) {
   server = spawn(process.env.PYTHON || 'python',['tests/browser/serve.py','--port','8771'],{stdio:'ignore',windowsHide:true});
   for(let n=0;n<50;n++){try{await fetch(base);break;}catch{await new Promise(resolve=>setTimeout(resolve,100));}}
 }
-const browser = await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE_PATH || (process.platform==='win32'?'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe':undefined)});
+const browser = await chromium.launch({headless:true,args:["--enable-unsafe-swiftshader","--use-angle=swiftshader"],executablePath:process.env.CHROMIUM_EXECUTABLE_PATH || (process.platform==='win32'?'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe':undefined)});
 const passes=[];
 try {
   for(const mode of ['normal','legacy-order','view-only','delayed','missing','rejected']) {
@@ -26,7 +26,7 @@ try {
     await context.route(browserBase+'/**',async route=>{
       const url=new URL(route.request().url());
       const response=await fetch(base+url.pathname+url.search);
-      return route.fulfill({status:response.status,contentType:response.headers.get('content-type') || 'text/plain',body:Buffer.from(await response.arrayBuffer())});
+      return route.fulfill({status:response.status,headers:{'Access-Control-Allow-Origin':'*'},contentType:response.headers.get('content-type') || 'text/plain',body:Buffer.from(await response.arrayBuffer())});
     });
     await context.route('**/pages/dashboard/index.html?bridge=*',route=>{
       let content = html;
@@ -55,8 +55,15 @@ try {
       assert.ok(initial.length>0,mode+' must automatically load the initial overview');
       assert.equal(initial[0].params?.full_graph,undefined);
     }
+    if(mode==='normal') {
+      // Official sandbox, including an opaque origin and denied browser storage.
+      await frame.selectOption('#graph-mode','3d');
+      await frame.waitForFunction(()=>window.Graph3D?.getDiagnostics().ready,undefined,{timeout:15000});
+      assert.equal(await frame.evaluate(()=>window.Graph3D.getDiagnostics().sourceNodes),2);
+      await frame.selectOption('#graph-mode','2d');
+    }
     // Navigation is installed before ready(), even with no host context.
-    for(const name of ['administration','memory','recall','system','prompts','profiles','settings','graph']) {
+    for(const name of ['administration','memory','recall','system','prompts','profiles','diagnostics','settings','graph']) {
       await frame.locator(`.nav-item[data-page="${name}"]`).click();
       assert.equal(await frame.locator('.page.active').getAttribute('id'),'page-'+name);
     }

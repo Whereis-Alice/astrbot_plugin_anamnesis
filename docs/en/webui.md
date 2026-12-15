@@ -1,8 +1,12 @@
 # WebUI
 
-Version 3.8.0 adds a Runtime page for actual-recall traces, manual/idle summary progress, and exact-session/persona read grants for other AstrBot plugins (AstrBot 4.30.4+; disabled by default). The Memory page can preview, confirm, track, cancel, or undo a merge of 2–20 memories from one session. The source scope, persona, and actual chat origin must match.
+Version 3.9.0 adds a Diagnostics page, the complete settings workspace, eight skins, and a 3D star map. Diagnostics covers recall traces, group memories, cross-plugin read-grant status/audit, and successful MemoryProcessor LLM calls during the current plugin run. Usage does not retain prompts or replies; query text remains off in recall traces by default. Group totals include active memories, and grant audit history is bounded. The 3D graph supports search, node selection, pausing motion, relation filtering, and camera reset; switch to 2D if WebGL is unavailable.
 
-Group filtering by name or ID, cross-page selection, and batch-deletion progress are already available from 3.7.0. They can be combined with keyword, status, and memory-type filters. The toolbar skin picker switches between Archive and Studio, with the choice saved in the browser.
+Version 3.8.0 added the Runtime page for actual-recall traces, manual/idle summary progress, and exact-session/persona read grants for other AstrBot plugins (AstrBot 4.30.4+; disabled by default). The Memory page can preview, confirm, track, cancel, or undo a merge of 2–20 memories from one session. The source scope, persona, and actual chat origin must match.
+
+Group filtering by name or ID, cross-page selection, and batch-deletion progress are available on the Memory page. On User profiles, search group names or IDs, use quick picks, and see each group's distinct contact count; selecting a group scopes the preview, current facts, and evidence to that source.
+
+The Appearance panel offers Archive, Studio, Pink Cat, macOS 26 Liquid Glass, Studio · Air, Paper, Terminal, and Ink skins, plus light/dark/system modes, accent and wallpaper controls, glass effects, and density. Preferences stay in the current browser. Uploaded images are resized in the browser. Settings exposes all 205 schema fields: 20 common items and the rest in advanced categories. It supports category filters, cross-category search, non-default filtering, resets, and drafts across tabs. Reload the plugin after saving.
 
 Since 3.5.18, a profile fact's details offer “Pause adoption”. Pause an incorrect interpretation and record a reason while retaining text, evidence and review history. Paused facts are excluded from injection and active previews until an administrator explicitly confirms resuming. Editing or automatic extraction cannot release the hold. Actions bind to the current scope, key, claim ID and revision; refresh stale details. Normal memory summaries are separate data and should be edited or archived separately when incorrect.
 
@@ -29,6 +33,8 @@ AstrBot `4.24.2` or later is recommended. Older versions can still run the plugi
 | System status | Review active, archived, and deleted counts plus graph, atom, importance, and session statistics |
 | Prompt management | Browse prompts by category, edit overrides, identify customized templates, and restore or load defaults |
 | Runtime management | Review summary jobs and actual-recall traces; manage cross-plugin read grants |
+| Diagnostics | Inspect recall lineage, group memories, read-grant status/audit, and model-call usage |
+| Settings | Edit common settings or the full advanced configuration; reload the plugin after saving |
 
 ## Merge selected memories
 

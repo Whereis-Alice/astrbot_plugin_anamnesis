@@ -12,6 +12,7 @@ from typing import Any
 
 from astrbot.api import logger
 
+from ..base.usage_metrics import UsageMetrics
 from ..identity_guard import IdentityGuard
 from ..models.conversation_models import Message
 from .identity_anchor import IdentityAnchor
@@ -67,6 +68,16 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
         self._llm_provider = llm_provider
         self.config = config or {}
         self._stream_only_providers: set[str] = set()
+        self.usage_metrics = UsageMetrics()
+        fallback = self.config.get("llm_fallback_provider_ids")
+        valid = (
+            isinstance(fallback, list) and len(fallback) <= 3
+            and all(isinstance(item, str) and item and item == item.strip() for item in fallback)
+            and len(set(fallback)) == len(fallback)
+        )
+        self.llm_fallback_provider_ids = tuple(fallback) if valid else ()
+        timeout = self.config.get("llm_call_timeout_seconds")
+        self.llm_call_timeout_seconds = timeout if type(timeout) is int and 0 < timeout <= 600 else 0
 
         # 身份加固：先过滤不可信的发送者身份，再把可信昵称锚定进事实文本。
         self.identity_guard = IdentityGuard(self.config)
@@ -106,6 +117,9 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
                     f"[MemoryProcessor] 按 ID 获取 Provider 失败: {self._llm_provider}",
                     exc_info=True,
                 )
+
+            if self.llm_fallback_provider_ids:
+                return None
 
         # 回退到AstrBot当前默认Provider
         try:
@@ -314,77 +328,94 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
             f"- 如果你是幽默风趣的性格,记忆中可以包含轻松的表达和有趣的观察"
         )
 
+    def _provider_chain(self):
+        """Resolve each optional backup lazily, only after the preceding call fails."""
+        seen = set()
+        for index, identifier in enumerate((None, *self.llm_fallback_provider_ids)):
+            if identifier in seen:
+                continue
+            if index == 0:
+                provider = self._get_current_llm_provider()
+            else:
+                try:
+                    provider = self.context.get_provider_by_id(identifier)
+                except Exception:  # noqa: BLE001 - preserve later backups when one host lookup fails.
+                    logger.warning("[MemoryProcessor] 备用模型暂时不可用")
+                    continue
+            if not provider:
+                continue
+            config = getattr(provider, "provider_config", None)
+            actual_id = config.get("id") if isinstance(config, dict) else None
+            name = actual_id if isinstance(actual_id, str) and actual_id else identifier
+            if id(provider) in seen or (name and name in seen):
+                continue
+            seen.add(id(provider))
+            if name:
+                seen.add(name)
+            yield provider, name or "", index > 0
+
+    async def _completion(self, provider: Any, provider_key: str, prompt: str,
+                          system_prompt: str) -> tuple[str, Any]:
+        mode = self.config.get("llm_stream_mode", "auto")
+        if mode not in ("auto", "always", "never"):
+            mode = "auto"
+        if mode != "always" and not (mode == "auto" and provider_key in self._stream_only_providers):
+            try:
+                response = await provider.text_chat(prompt=prompt, system_prompt=system_prompt)
+                return response.completion_text, response
+            except Exception as error:
+                if mode != "auto" or not self._requires_streaming(error):
+                    raise
+                logger.warning("[MemoryProcessor] 模型仅支持流式，尝试流式调用")
+        stream_chat = getattr(provider, "text_chat_stream", None)
+        if not callable(stream_chat):
+            raise RuntimeError("当前 Provider 不支持 text_chat_stream")
+        result = None
+        async for chunk in stream_chat(prompt=prompt, system_prompt=system_prompt):
+            if getattr(chunk, "is_chunk", True) is False:
+                text = getattr(chunk, "completion_text", None)
+                if isinstance(text, str) and text.strip():
+                    result = (text, chunk)
+        if result is None:
+            raise RuntimeError("流式调用未返回完整响应，不保存不完整记忆")
+        if mode == "auto":
+            if len(self._stream_only_providers) >= 64:
+                self._stream_only_providers.clear()
+            self._stream_only_providers.add(provider_key)
+        return result
+
     async def _call_llm_with_retry(
         self, prompt: str, system_prompt: str, max_retries: int = 3
     ) -> str:
-        """
-        带指数退避的 LLM 调用
-
-        Args:
-            prompt: 提示词
-            system_prompt: 系统提示词
-            max_retries: 最大重试次数
-
-        Returns:
-            LLM 响应文本
-        """
-        stream_mode = self.config.get("llm_stream_mode", "auto")
-        if stream_mode not in ("auto", "always", "never"):
-            stream_mode = "auto"
+        """Keep the existing retry budget. Opted-in backup models run once in order."""
         last_error = None
-        for attempt in range(max_retries):
-            try:
-                provider = self._get_current_llm_provider()
-                if not provider:
-                    raise RuntimeError("LLM Provider 不可用")
-                provider_config = getattr(provider, "provider_config", None)
-                provider_id = (
-                    provider_config.get("id") if isinstance(provider_config, dict) else None
+        attempts = 1 if self.llm_fallback_provider_ids else max_retries
+        for attempt in range(attempts):
+            for provider, name, fallback in self._provider_chain():
+                try:
+                    call = self._completion(provider, name or str(id(provider)), prompt, system_prompt)
+                    if self.llm_call_timeout_seconds:
+                        text, response = await asyncio.wait_for(call, self.llm_call_timeout_seconds)
+                    else:
+                        text, response = await call
+                except Exception as error:  # noqa: BLE001 - provider errors are re-raised at exhaustion.
+                    last_error = error
+                    continue
+                self.usage_metrics.record(
+                    response, len(prompt or "") + len(system_prompt or ""),
+                    len(text) if isinstance(text, str) else 0, name, fallback
                 )
-                provider_key = str(provider_id) if provider_id else str(id(provider))
-                use_stream = stream_mode == "always" or (
-                    stream_mode == "auto" and provider_key in self._stream_only_providers
-                )
-                if not use_stream:
-                    try:
-                        response = await provider.text_chat(
-                            prompt=prompt, system_prompt=system_prompt
-                        )
-                        return response.completion_text
-                    except Exception as error:
-                        if stream_mode != "auto" or not self._requires_streaming(error):
-                            raise
-                        logger.warning("[MemoryProcessor] 模型仅支持流式，尝试流式调用")
-
-                stream_chat = getattr(provider, "text_chat_stream", None)
-                if not callable(stream_chat):
-                    raise RuntimeError("当前 Provider 不支持 text_chat_stream")
-                completion_text = None
-                async for chunk in stream_chat(prompt=prompt, system_prompt=system_prompt):
-                    if getattr(chunk, "is_chunk", True) is False:
-                        text = getattr(chunk, "completion_text", None)
-                        if isinstance(text, str) and text.strip():
-                            completion_text = text
-                if completion_text is None:
-                    raise RuntimeError("流式调用未返回完整响应，不保存不完整记忆")
-                if stream_mode == "auto":
-                    if len(self._stream_only_providers) >= 64:
-                        self._stream_only_providers.clear()
-                    self._stream_only_providers.add(provider_key)
-                return completion_text
-            except Exception as e:
-                last_error = e
-                if attempt == max_retries - 1:
-                    raise
+                return text
+            if attempt + 1 < attempts:
                 wait_time = (2**attempt) + random.uniform(0, 1)
                 logger.warning(
                     f"[MemoryProcessor] LLM 调用失败，{wait_time:.1f}s 后重试 "
-                    f"({attempt + 1}/{max_retries}): {e}"
+                    f"({attempt + 1}/{attempts})"
                 )
                 await asyncio.sleep(wait_time)
         if last_error:
             raise last_error
-        raise RuntimeError("LLM 调用失败，未捕获到具体异常")
+        raise RuntimeError("LLM Provider 不可用")
 
     @staticmethod
     def _requires_streaming(error: Exception) -> bool:

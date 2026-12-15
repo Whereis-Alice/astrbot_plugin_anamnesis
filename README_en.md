@@ -40,7 +40,9 @@
 
 ## Recent capabilities
 
-**3.8.0** Reuses image descriptions that AstrBot already attached to the current message for recall, with optional short follow-up continuity and background idle summaries. Manual and idle summaries expose task progress in the Dashboard. The Runtime page shows bounded, in-memory traces of the strategy, candidate scores, and memories actually injected; query text is not recorded by default. The Memory page can preview and confirm a merge of memories from one session, then undo it. The Settings page offers common/advanced filtering and an optional Studio skin. Embedding prefixes and an optional exact-session, persona-scoped read service are configurable; the latter requires AstrBot 4.30.4+ and is off by default. See [Configuration](docs/en/configuration.md), [WebUI](docs/en/webui.md), and [the upstream adaptation note](docs/en/upstream-sync-3.8.0.md).
+**3.9.0** brings all 205 plugin settings into the Dashboard: 20 common settings and the full advanced schema support categories, search, validation, and default resets. Optional LLM fallback providers and per-call timeouts are off by default. The appearance panel offers eight skins, and the graph can switch to a 3D star map. User profiles gain quick group filtering. Diagnostics brings together recall traces, group memory, grant audits, and successful MemoryProcessor LLM usage for the current plugin run. Existing group memory filters, bulk-delete progress, cross-page selection, and recovery remain available. See [Configuration](docs/en/configuration.md), [WebUI](docs/en/webui.md), and [the 3.9.0 upstream adaptation note](docs/en/upstream-sync-3.9.0.md).
+
+**3.8.0** reuses image descriptions already attached by AstrBot and adds optional short follow-up continuity and idle summaries. Manual and idle summaries expose progress. The Runtime page shows bounded, in-memory recall traces without query text by default; the Memory page can preview, confirm and undo a same-session merge. Embedding prefixes and an optional exact-session, persona-scoped read service are configurable; the latter requires AstrBot 4.30.4+ and is off by default. See [the 3.8.0 adaptation note](docs/en/upstream-sync-3.8.0.md).
 
 **3.5.18** independently verifies real-world profile context by default, separating jokes, fictional relationships, roleplay, quotations and denials from personal facts. Pause adoption of an old incorrect fact from its detail panel while preserving text and review history.
 
@@ -74,9 +76,9 @@ flowchart LR
 Open the visual workspace at `Plugins -> Anamnesis -> Pages -> dashboard`. Plugin Pages requires **AstrBot 4.24.2 or later**.
 The optional cross-plugin read service requires AstrBot **4.30.4 or later**. It is disabled by default and registers no service while disabled.
 
-### Optional appearance
+### Appearance
 
-The Dashboard toolbar switches between the Archive and Studio skins. The choice is stored in the current browser. Light and dark theme selection remains independent.
+The Dashboard includes eight skins, independent light/dark/system modes, accent and wallpaper controls, and layout adjustments. Theme preferences are stored in the current browser. The optional 3D graph uses local assets and falls back to 2D when WebGL is unavailable.
 
 ## Go deeper
 

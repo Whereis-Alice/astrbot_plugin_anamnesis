@@ -19,6 +19,8 @@ import {
   nodeBadge,
 } from "./modules/index.js";
 import { MemoryDeletion } from "./modules/memory-deletion.js";
+import { Appearance } from "./modules/appearance.js";
+import { DiagnosticsPage } from "./modules/diagnostics-page.js";
 import { RuntimePage } from "./modules/runtime-page.js";
 
 (() => {
@@ -34,8 +36,7 @@ import { RuntimePage } from "./modules/runtime-page.js";
     key: (name) => "anamnesis:" + name,
     langKey: "anamnesis:lang",
   };
-  const THEME_KEY = STORAGE.key("theme");
-  const SKIN_KEY = STORAGE.key("skin");
+  const appearance = new Appearance(STORAGE);
   const LANG_KEY = STORAGE.langKey;
   const SIDEBAR_KEY = STORAGE.key("sidebar-expanded");
 
@@ -87,9 +88,13 @@ import { RuntimePage } from "./modules/runtime-page.js";
   const systemPage = new SystemPage(state, api);
   const promptPage = new PromptPage(state, api);
   const profilePage = new ProfilePage(state, api, peekPanel);
-  const settingsPage = new SettingsPage(state, api);
+  const settingsPage = new SettingsPage(state, api, peekPanel);
   const administrationPage = new AdministrationPage(state, api, peekPanel, deletion);
   const runtimePage = new RuntimePage(state, api);
+  const diagnosticsPage = new DiagnosticsPage(api, () => {
+    switchPage("runtime");
+    document.getElementById("runtime-origin")?.focus();
+  });
   const workspaceShell = new WorkspaceShell(SIDEBAR_KEY);
 
   function hydrateIcons() {
@@ -100,54 +105,6 @@ import { RuntimePage } from "./modules/runtime-page.js";
         "aria-hidden": "true",
       },
     });
-  }
-
-  /* ================================================================
-     Theme Management
-     ================================================================ */
-  let selectedTheme = null;
-
-  function applyTheme(theme) {
-    document.documentElement.setAttribute("data-theme", theme);
-    const darkIcon = document.getElementById("theme-icon-dark");
-    const lightIcon = document.getElementById("theme-icon-light");
-    if (darkIcon && lightIcon) {
-      darkIcon.classList.toggle("hidden", theme === "light");
-      lightIcon.classList.toggle("hidden", theme === "dark");
-    }
-  }
-
-  function getInitialTheme(context) {
-    if (selectedTheme) return selectedTheme;
-    try {
-      const saved = localStorage.getItem(THEME_KEY);
-      if (saved === "dark" || saved === "light") {
-        selectedTheme = saved;
-        return saved;
-      }
-    } catch (e) {
-      console.warn("[Anamnesis] Failed to read theme from localStorage:", e);
-    }
-
-    if (context && typeof context.isDark === "boolean") {
-      return context.isDark ? "dark" : "light";
-    }
-    return "light";
-  }
-
-  function toggleTheme() {
-    const current = document.documentElement.getAttribute("data-theme") || "light";
-    const next = current === "light" ? "dark" : "light";
-    selectedTheme = next;
-
-    try {
-      localStorage.setItem(THEME_KEY, next);
-    } catch (e) {
-      console.warn("[Anamnesis] Failed to save theme to localStorage:", e);
-    }
-
-    applyTheme(next);
-    showToast(window.t(next === "dark" ? "theme.darkToast" : "theme.lightToast"));
   }
 
   /* ================================================================
@@ -172,6 +129,7 @@ import { RuntimePage } from "./modules/runtime-page.js";
      ================================================================ */
   function switchPage(name) {
     if (state.page === "memory" && name !== "memory") memoryPage.merge?.pause();
+    if (state.page === "diagnostics" && name !== "diagnostics") diagnosticsPage.leave();
     runtimePage.setActive(name === "runtime");
     state.page = name;
     workspaceShell.setPage(name);
@@ -188,15 +146,14 @@ import { RuntimePage } from "./modules/runtime-page.js";
       fetchGraphStats();
       if (window.ensureGraphScene) window.ensureGraphScene();
     }
-    if (window.Graph2D && typeof window.Graph2D.setActive === "function") {
-      window.Graph2D.setActive(name === "graph");
-    }
+    window.lmSetGraphActive?.(name === "graph");
     if (name === "memory") memoryPage.fetch();
     if (name === "recall") { /* 召回页面按需加载 */ }
     if (name === "system") systemPage.fetch();
     if (name === "prompts") promptPage.fetch();
-    if (name === "profiles") profilePage.fetch();
+    if (name === "profiles") profilePage.open();
     if (name === "settings") settingsPage.fetch();
+    if (name === "diagnostics") diagnosticsPage.fetch();
     if (name === "administration") administrationPage.fetch().catch(error => console.error(error));
     if (name === "memory") memoryPage.merge?.resume();
   }
@@ -220,24 +177,14 @@ import { RuntimePage } from "./modules/runtime-page.js";
       });
     });
 
-    document.getElementById("theme-toggle").addEventListener("click", toggleTheme);
-
-    const skinSelect = document.getElementById("skin-select");
-    let skin = "archive";
-    try {
-      const savedSkin = localStorage.getItem(SKIN_KEY);
-      if (savedSkin === "studio" || savedSkin === "archive") skin = savedSkin;
-    } catch (e) { console.warn("[Anamnesis] Failed to read skin preference:", e); }
-    document.documentElement.dataset.skin = skin;
-    if (skinSelect) {
-      skinSelect.value = skin;
-      skinSelect.addEventListener("change", () => {
-        const next = skinSelect.value === "studio" ? "studio" : "archive";
-        document.documentElement.dataset.skin = next;
-        try { localStorage.setItem(SKIN_KEY, next); }
-        catch (e) { console.warn("[Anamnesis] Failed to save skin preference:", e); }
-      });
-    }
+    appearance.init(() => workspaceShell.setMobileOpen(false));
+    document.addEventListener("keydown", event => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k" ||
+          event.altKey || event.isComposing || document.querySelector("dialog[open], #peek-panel.visible")) return;
+      event.preventDefault();
+      if (state.page !== "memory") switchPage("memory");
+      document.getElementById("mem-keyword")?.select();
+    });
 
     const langMenu = document.getElementById("lang-menu");
     document.querySelectorAll(".lang-option[data-lang]").forEach(option => {
@@ -306,6 +253,7 @@ import { RuntimePage } from "./modules/runtime-page.js";
     if (state.page === "profiles") profilePage.render();
     if (state.page === "settings") settingsPage.fetch();
     runtimePage.refreshLabels();
+    if (state.page === "diagnostics") diagnosticsPage.render();
 
     const peekPanelEl = document.getElementById("peek-panel");
     const peekVisible = peekPanelEl && peekPanelEl.classList.contains("visible");
@@ -360,11 +308,11 @@ import { RuntimePage } from "./modules/runtime-page.js";
       contextUnsubscribe?.();
       if (typeof api.bridge?.onContext === "function") {
         contextUnsubscribe = api.bridge.onContext((ctx) => {
-          if (ctx && typeof ctx.isDark === "boolean") applyTheme(getInitialTheme(ctx));
+          if (ctx && typeof ctx.isDark === "boolean") appearance.setContext(ctx);
           if (ctx?.locale) updateLanguageMenu();
         });
       }
-      applyTheme(getInitialTheme(context));
+      appearance.setContext(context);
       feedback.classList.add("hidden");
       if (reload) switchPage(state.page);
     } catch (error) {
@@ -376,7 +324,7 @@ import { RuntimePage } from "./modules/runtime-page.js";
 
   function init() {
     hydrateIcons();
-    applyTheme(getInitialTheme(api.getContext()));
+    appearance.setContext(api.getContext());
 
     workspaceShell.init();
     initSidebar();
@@ -389,6 +337,7 @@ import { RuntimePage } from "./modules/runtime-page.js";
     settingsPage.initEventListeners();
     administrationPage.initEventListeners();
     runtimePage.initEventListeners();
+    diagnosticsPage.init();
     deletion.init();
 
     document.getElementById("peek-close").addEventListener("click", () => peekPanel.close());

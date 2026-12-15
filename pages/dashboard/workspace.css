@@ -1,0 +1,24 @@
+/* Group selection is always one action away, even in reading mode. */
+#page-profiles .profile-directory-filters { display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding-bottom: 16px; }
+.profile-filter-bar, .profile-filter-meta, .profile-reader-quick, .filter-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+.profile-filter-bar #profile-query { flex: 1 1 210px; max-width: 560px; }
+.profile-filter-bar .profile-group-picker { min-width: 0; max-width: 100%; min-height: 36px; }
+.profile-group-picker span, .filter-chips button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-group-picker.has-group { border-color: var(--accent); background: var(--accent-light); color: var(--accent); }
+.profile-filter-meta { align-items: baseline; justify-content: space-between; }
+.profile-filter-meta .profile-directory-options { max-width: 100%; border: 0; padding: 0; text-align: right; }
+.profile-filter-meta .profile-directory-options[open] { text-align: left; width: min(100%, 520px); }
+.filter-chips:empty { display: none; }
+.filter-chips button { max-width: 100%; min-height: 32px; cursor: pointer; display: inline-flex; gap: 8px; align-items: center;
+  font-size: 12px; padding: 5px 12px; border-radius: var(--radius-full); background: var(--bg-card); border: 1px solid var(--border-color); color: var(--text-secondary); }
+.filter-chips button:hover { border-color: var(--accent); }
+.filter-chips button[aria-pressed="true"] { color: var(--action-text); background: var(--action); border-color: var(--action); }
+.filter-chips small { font: 11px var(--font-mono); opacity: .85; }
+.profile-reader-quick { justify-content: space-between; margin-bottom: 12px; }
+.profile-reader-quick label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
+.profile-reader-quick .select { width: auto; }
+@media (max-width:600px) {
+  .profile-filter-bar #profile-query { flex-basis: 100%; max-width: none; }
+  #profile-quick-groups { flex-wrap: nowrap; overflow-x: auto; padding: 4px 2px 8px; }
+  #profile-quick-groups button { flex: 0 0 auto; }
+}

@@ -4,8 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:," />
     <title data-i18n="page.title">Anamnesis</title>
     <link rel="stylesheet" href="./assets/styles.min.css" />
+    <!-- AstrBot signs href/src at page load. Cache the module while its URL is valid. -->
+    <link rel="modulepreload" id="graph-3d-module" href="./assets/graph-3d.min.js" fetchpriority="low" />
     <script src="./assets/base.min.js"></script>
   </head>
   <body>
@@ -35,7 +38,7 @@
             <i data-lucide="chart-no-axes-combined" aria-hidden="true"></i>
             <span data-i18n="nav.system">System</span>
           </button>
-          <button class="nav-item" data-page="runtime" data-i18n-aria="nav.runtime"><i data-lucide="chart-no-axes-combined" aria-hidden="true"></i><span data-i18n="nav.runtime">运行管理</span></button>
+          <button class="nav-item" data-page="runtime" data-i18n-aria="nav.runtime"><i data-lucide="activity" aria-hidden="true"></i><span data-i18n="nav.runtime">运行管理</span></button>
           <button class="nav-item" data-page="prompts" data-i18n-aria="nav.prompts">
             <i data-lucide="braces" aria-hidden="true"></i>
             <span data-i18n="nav.prompts">Prompts</span>
@@ -44,10 +47,12 @@
             <i data-lucide="contact-round" aria-hidden="true"></i>
             <span data-i18n="nav.profiles">User Profiles</span>
           </button>
+          <button class="nav-item" data-page="diagnostics" data-i18n-aria="nav.diagnostics"><i data-lucide="stethoscope" aria-hidden="true"></i><span data-i18n="nav.diagnostics">诊断</span></button>
           <button class="nav-item" data-page="settings" data-i18n-aria="nav.settings"><i data-lucide="settings-2" aria-hidden="true"></i><span data-i18n="nav.settings">Settings</span></button>
         </nav>
         <div class="sidebar-divider"></div>
         <div class="sidebar-footer">
+          <button type="button" class="nav-item" id="theme-customize" data-i18n-aria="theme.title"><i data-lucide="palette" aria-hidden="true"></i><span data-i18n="theme.title">外观与主题</span></button>
           <details class="lang-menu" id="lang-menu">
           <summary class="nav-item" id="lang-toggle" data-i18n-aria="header.lang">
             <i data-lucide="languages" aria-hidden="true"></i>
@@ -100,11 +105,22 @@
         <section class="page" id="page-administration"><header class="page-header module-toolbar"><div class="page-heading"><span class="page-title" data-i18n="nav.administration">管理工作台</span></div><button id="administration-refresh" class="btn btn-secondary btn-sm" type="button" data-i18n="common.refresh">刷新</button></header><div class="page-body" id="administration-content"></div></section>
         <section class="page" id="page-runtime"><header class="page-header module-toolbar"><div class="page-heading"><span class="page-title" data-i18n="nav.runtime">运行管理</span></div><button id="runtime-refresh" class="btn btn-secondary btn-sm" type="button" data-i18n="common.refresh">刷新</button></header><div class="page-body" id="runtime-content"></div></section>
 
+        <section class="page" id="page-diagnostics">
+          <header class="page-header module-toolbar">
+            <div class="page-heading"><span class="page-title" data-i18n="nav.diagnostics">诊断</span></div>
+            <button class="btn btn-secondary btn-sm" type="button" id="diagnostics-refresh"><i data-lucide="refresh-cw" aria-hidden="true"></i><span data-i18n="common.refresh">刷新</span></button>
+          </header>
+          <div class="page-body diag-body" id="diagnostics-content"></div>
+        </section>
+
         <!-- Page: Graph -->
         <section class="page active" id="page-graph">
           <header class="page-header module-toolbar">
             <div class="page-heading"><span class="page-index">01</span><span class="page-title" data-i18n="nav.graph">Knowledge Graph</span></div>
             <div class="page-actions">
+              <label class="graph-mode-picker"><span class="sr-only" data-i18n="graph.mode">视图</span><select id="graph-mode" class="select input input-sm" data-i18n-aria="graph.mode" aria-label="Graph view"><option value="2d">2D</option><option value="3d">3D</option></select></label>
+              <button type="button" class="btn btn-secondary btn-sm" id="graph-reset-camera" data-i18n-title="graph.resetCamera"><i data-lucide="scan-eye" aria-hidden="true"></i><span data-i18n="graph.resetCamera">重置视角</span></button>
+              <button type="button" id="graph-node-list" aria-controls="graph-nodes-dialog" aria-haspopup="dialog" class="btn btn-secondary btn-sm"><i data-lucide="list" aria-hidden="true"></i><span data-i18n="graph.nodeList">节点列表</span></button>
               <button class="btn btn-secondary btn-sm" id="graph-overview-btn" data-i18n-aria="graph.overviewBtn">
                 <i data-lucide="layout-dashboard" aria-hidden="true"></i>
                 <span data-i18n="graph.overviewBtn">Overview</span>
@@ -133,9 +149,14 @@
               <div class="stat-pill"><div class="stat-pill-value" id="gs-sessions">--</div><div class="stat-pill-label" data-i18n="stats.sessions">sessions</div></div>
             </div>
             <div class="graph-canvas-container" style="flex:1">
-              <div class="graph-canvas-coordinate" aria-hidden="true">LIVE GRAPH / XY</div>
+              <div class="graph-canvas-coordinate" id="graph-canvas-coordinate" aria-hidden="true">LIVE GRAPH / XY</div>
               <div class="graph-canvas-state" id="graph-canvas-state" data-i18n="graph.canvasDefault">Loading graph overview...</div>
               <div id="graph-canvas" class="graph-canvas"></div>
+              <div id="graph-view-3d" class="graph-view" hidden></div>
+              <div id="graph-space-controls" hidden>
+                <button type="button" class="btn btn-sm" id="graph-motion"></button>
+                <button type="button" class="btn btn-sm" id="graph-links-visible" aria-pressed="false" data-i18n="graph.allRelations">全部关系</button>
+              </div>
             </div>
             <div class="graph-legend" id="graph-legend"></div>
           </div>
@@ -396,16 +417,23 @@
             <div class="profile-workspace">
               <aside class="profile-directory" aria-label="Users" data-i18n-aria="profile.users">
                 <div class="profile-directory-filters">
-                  <label for="profile-query" data-i18n="profile.searchUsers">Find a user</label>
-                  <input type="search" id="profile-query" class="input" data-i18n-placeholder="profile.searchPh" placeholder="Name, user ID or recent group…" />
-                  <span id="profile-user-total"></span>
-                  <details class="profile-directory-options" data-focus-hide>
-                    <summary data-i18n="profile.contact.filters">筛选与隔离设置</summary>
-                    <label for="profile-session" data-i18n="profile.sourceSession">Source session</label>
-                    <input type="search" id="profile-session" class="input" data-i18n-placeholder="profile.sessionPh" placeholder="Optional source session…" />
-                    <div class="profile-scope-note hidden" id="profile-scope-note"></div>
-                    <button class="btn btn-ghost btn-sm" id="profile-reset" data-i18n-title="profile.resetTitle"><i data-lucide="rotate-ccw" aria-hidden="true"></i><span data-i18n="profile.reset">Reset filters</span></button>
-                  </details>
+                  <div class="profile-filter-bar">
+                    <label class="sr-only" for="profile-query" data-i18n="profile.searchUsers">查找用户</label>
+                    <input type="search" id="profile-query" class="input" data-i18n-placeholder="profile.searchPh" placeholder="昵称、用户 ID 或最近群名…">
+                    <button type="button" class="btn btn-secondary profile-group-picker" id="profile-group-picker" aria-haspopup="dialog" aria-controls="profile-group-dialog"><i data-lucide="messages-square" aria-hidden="true"></i><span>快速筛选群聊</span></button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="profile-group-clear" hidden data-i18n="profile.clearGroup">清除群聊</button>
+                    <button class="btn btn-ghost btn-sm" id="profile-reset" data-i18n-title="profile.resetTitle"><i data-lucide="rotate-ccw" aria-hidden="true"></i><span data-i18n="profile.reset">重置筛选</span></button>
+                  </div>
+                  <div id="profile-quick-groups" class="filter-chips" role="group" data-i18n-aria="profile.filterGroup"></div>
+                  <div class="profile-filter-meta">
+                    <span id="profile-user-total"></span>
+                    <details class="profile-directory-options" data-focus-hide>
+                      <summary data-i18n="profile.contact.filters">更多筛选</summary>
+                      <label for="profile-session" data-i18n="profile.sourceSession">来源会话</label>
+                      <input type="search" id="profile-session" class="input" data-i18n-placeholder="profile.sessionPh">
+                      <div class="profile-scope-note hidden" id="profile-scope-note"></div>
+                    </details>
+                  </div>
                 </div>
                 <div id="profile-users" class="profile-users"><div class="table-empty" data-i18n="common.loading">Loading…</div></div>
                 <div class="profile-directory-pagination">
@@ -426,7 +454,7 @@
             <div class="page-actions"><button class="btn btn-secondary btn-sm" id="settings-refresh"><i data-lucide="refresh-cw" aria-hidden="true"></i><span data-i18n="common.refresh">Refresh</span></button><button class="btn btn-primary btn-sm" id="settings-save" disabled><i data-lucide="save" aria-hidden="true"></i><span data-i18n="common.save">Save</span></button></div>
           </header>
           <div class="page-body settings-page-body">
-            <div class="filter-bar settings-filter-bar"><input id="settings-search" class="input" type="search" data-i18n-placeholder="settings.searchPh" placeholder="Search settings…"><button type="button" class="btn btn-ghost" id="settings-common" aria-pressed="false" data-i18n="settings.common">Common settings</button><span id="settings-dirty" role="status"></span></div>
+            <div class="filter-bar settings-filter-bar"><input id="settings-search" class="input" type="search" data-i18n-placeholder="settings.searchPh" placeholder="Search settings…"><div class="settings-view-tabs" id="settings-tabs" role="tablist" aria-label="设置筛选"><button type="button" role="tab" class="settings-view-tab is-active" data-settings-tab="common" aria-selected="true" data-i18n="settings.common">常用设置</button><button type="button" role="tab" class="settings-view-tab" data-settings-tab="advanced" aria-selected="false" data-i18n="settings.advanced">高级设置</button><button type="button" role="tab" class="settings-view-tab" data-settings-tab="modified" aria-selected="false" data-i18n="settings.modified">非默认项</button></div><label class="settings-category-control"><span data-i18n="settings.category">配置分类</span><select id="settings-category" class="select input"><option value="" data-i18n="settings.allCategories">全部分类</option></select></label><span id="settings-dirty" role="status"></span><button type="button" class="btn btn-sm" id="settings-problem" hidden></button></div>
             <details class="toolbar-details settings-help" data-focus-hide>
               <summary><i data-lucide="settings-2" aria-hidden="true"></i><span data-i18n="shell.help">About these settings</span></summary>
               <div class="toolbar-details-body">
@@ -441,6 +469,16 @@
       </main>
     </div>
 
+    <dialog class="appearance-dialog" id="theme-dialog" aria-labelledby="theme-title"></dialog>
+    <dialog class="memory-dialog" id="graph-nodes-dialog" aria-labelledby="graph-nodes-title">
+      <div class="memory-dialog-header">
+        <h2 id="graph-nodes-title" data-i18n="graph.nodeList">节点列表</h2>
+        <form method="dialog"><button class="btn btn-sm btn-ghost" data-i18n-aria="common.close"><i data-lucide="x" aria-hidden="true"></i></button></form>
+      </div>
+      <input class="input" id="graph-nodes-query" type="search" autofocus data-i18n-aria="graph.findNode" data-i18n-placeholder="graph.findNode">
+      <div id="graph-nodes-options" class="memory-group-options"></div>
+      <button type="button" id="graph-nodes-more" class="btn btn-sm btn-secondary" data-i18n="graph.moreNodes" hidden>更多节点</button>
+    </dialog>
     <dialog class="memory-dialog" id="mem-group-dialog" aria-labelledby="mem-group-title">
       <div class="memory-dialog-header">
         <h2 id="mem-group-title" data-i18n="filter.groupsPick">Filter by group</h2>
@@ -450,6 +488,14 @@
       <div id="mem-group-options" class="memory-group-options"></div>
       <p id="mem-group-feedback" class="memory-dialog-note" role="status"></p>
       <button type="button" class="btn btn-sm btn-secondary" id="mem-group-more" data-i18n="filter.groupsMore" hidden>More groups</button>
+    </dialog>
+
+    <dialog class="memory-dialog" id="profile-group-dialog" aria-labelledby="profile-group-title">
+      <div class="memory-dialog-header"><h2 id="profile-group-title" data-i18n="profile.filterGroup">快速筛选群聊</h2><form method="dialog"><button class="btn btn-sm btn-ghost" data-i18n-aria="common.close" aria-label="Close"><i data-lucide="x" aria-hidden="true"></i></button></form></div>
+      <input type="search" class="input" id="profile-group-query" data-i18n-aria="filter.groupsQuery" data-i18n-placeholder="filter.groupsQuery" placeholder="搜索群名、群号或平台" autofocus />
+      <div id="profile-group-options" class="memory-group-options"></div>
+      <p id="profile-group-feedback" class="memory-dialog-note" role="status"></p>
+      <button type="button" class="btn btn-sm btn-secondary" id="profile-group-more" data-i18n="filter.groupsMore" hidden>加载更多群</button>
     </dialog>
 
     <dialog class="memory-dialog" id="mem-delete-dialog" aria-labelledby="mem-delete-title" aria-describedby="mem-delete-confirm-msg">

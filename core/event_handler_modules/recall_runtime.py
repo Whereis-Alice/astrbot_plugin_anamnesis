@@ -172,10 +172,40 @@ class RecallRuntime:
 
     def traces(self, session_id: str | None = None, limit: int = 50) -> list[dict]:
         count = bounded_int(limit, 50, 1, 1000)
+        return copy.deepcopy(self._visible_traces(session_id)[:count])
+
+    def _visible_traces(self, session_id: str | None) -> list[dict]:
+        limit = bounded_int(self.config.get("recall_engine.trace_max_entries", 100), 100, 0, 1000)
         self._traces = deque(row for row in self._traces
                              if session_options(self.config, row["session_id"]).get("recall_engine.trace_enabled", True))
-        return copy.deepcopy([row for row in reversed(self._traces)
-                              if session_id is None or row["session_id"] == session_id][:count])
+        while len(self._traces) > limit:
+            self._traces.popleft()
+        return [row for row in reversed(self._traces)
+                if session_id is None or row["session_id"] == session_id]
+
+    def trace_overview(self, session_id: str | None, limit: int) -> dict:
+        """Expose trace counts without copying every candidate or query."""
+        rows = self._visible_traces(session_id)
+        maximum = bounded_int(self.config.get("recall_engine.trace_max_entries", 100), 100, 0, 1000)
+        options = session_options(self.config, session_id) if session_id else self.config
+        return {
+            "enabled": bool(maximum and (rows or options.get("recall_engine.trace_enabled", True))),
+            "max_entries": maximum,
+            "total_records": len(rows),
+            "traces": copy.deepcopy(rows[:limit]),
+        }
+
+    def citing_traces(self, memory_id: int) -> list[dict]:
+        """Return only the identifying fields for recent hits, excluding queries."""
+        hits = []
+        for row in self._visible_traces(None):
+            if memory_id in row.get("injected_ids", ()) or any(
+                item.get("id") == memory_id for item in row.get("candidates", ())
+            ):
+                hits.append({key: row.get(key) for key in ("id", "timestamp", "status", "reason")})
+                if len(hits) == 10:
+                    break
+        return hits
 
 
 async def recall_boundary(context, manager, event, req, persona_id, memory_scope, persona_filtered):

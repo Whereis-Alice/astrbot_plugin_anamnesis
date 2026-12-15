@@ -1,17 +1,70 @@
 /** Identity groups presentation only; every mutation uses persisted scope/key. */
 import { debounce, esc } from "./utils.js";
+import { MemoryGroupPicker } from "./memory-group-picker.js";
 const CATEGORIES = ["identity", "preference", "status", "task_preference", "constraint"];
 const KEY_LABELS = { preferred_nickname: "nickname", nickname: "nickname", preferred_name: "nickname", name: "name", real_name: "name", occupation: "occupation", profession: "occupation", age: "age", birthday: "birthday", location: "location", city: "location", favorite_food: "food", food_preference: "food", dietary_preference: "food", favorite_game: "game", favorite_games: "game", hobby: "hobby", hobbies: "hobby", language: "language", preferred_language: "language", communication_style: "style", response_style: "style", timezone: "timezone", current_status: "status" };
 
 export class ProfilePage {
   constructor(state, apiClient, peekPanel) {
     this.state = state; this.api = apiClient; this.peek = peekPanel;
-    state.profile = { users: [], items: [], total: 0, limit: 30, offset: 0, query: "", sessionId: "", identity: "", user: null, readerOpen: false, hasMore: false, detailTotal: 0, detailHasMore: false, category: "", lifecycle: "", profileEnabled: null, scopeMode: "", listError: "", detailError: "" };
+    state.profile = { users: [], items: [], total: 0, limit: 30, offset: 0, query: "", sessionId: "", group: "", identity: "", user: null, readerOpen: false, hasMore: false, detailTotal: 0, detailHasMore: false, category: "", lifecycle: "", profileEnabled: null, scopeMode: "", listError: "", detailError: "" };
+    this.quickGroups = [];
+    this.groupPicker = new MemoryGroupPicker(apiClient, () => this.chooseGroup(this.groupPicker.selected), {
+      prefix: "profile", endpoint: "profiles/groups", titleKey: "profile.filterGroup", countKey: "profile.contact.people",
+    });
     this._fetchGeneration = 0; this._detailGeneration = 0;
   }
   t(key, ...args) { return window.t?.(key, ...args) || key; }
   _hydrate() { window.lmHydrateIcons?.(); }
   _showToast(message, error = false) { window.lmShowToast?.(message, error); }
+
+  async open() {
+    this.refreshGroups();
+    return this.fetch();
+  }
+  async refreshGroups() {
+    const generation = this.groupRequest = (this.groupRequest || 0) + 1;
+    try {
+      const data = await this.api.get("profiles/groups", { limit: 6, offset: 0 });
+      if (generation !== this.groupRequest) return;
+      this.quickGroups = Array.isArray(data.items) ? data.items : [];
+      this.renderGroups();
+    } catch { /* The searchable picker has its own retry and status. */ }
+  }
+  chooseGroup(group) {
+    const p = this.state.profile;
+    p.group = group?.id || "";
+    p.offset = 0;
+    p.sessionId = "";
+    document.getElementById("profile-session").value = "";
+    this.groupPicker.selected = group || null;
+    this.renderGroups();
+    this.clearReader();
+    this.fetch();
+  }
+  clearReader() {
+    ++this._detailGeneration;
+    Object.assign(this.state.profile, { readerOpen: false, detailLoading: false, items: [], user: null, identity: "", category: "", lifecycle: "" });
+    this.renderDetail();
+  }
+  renderGroups() {
+    const root = document.getElementById("profile-quick-groups");
+    if (!root) return;
+    const selected = this.groupPicker.selected;
+    this.groupPicker.render();
+    const clear = document.getElementById("profile-group-clear");
+    if (clear) clear.hidden = !selected;
+    const groups = this.quickGroups.slice();
+    if (selected && !groups.some(group => group.id === selected.id)) groups.unshift(selected);
+    this.visibleGroups = groups;
+    const all = `<button type="button" data-quick-group="-1" aria-pressed="${!selected}">${esc(this.t("filter.groupsAll"))}</button>`;
+    root.innerHTML = groups.length ? all + groups.map((group, index) => {
+      const label = group.group_name || group.group_id;
+      const duplicate = groups.some(other => other.id !== group.id && (other.group_name || other.group_id) === label);
+      const hint = `${group.group_id} · ${group.platform_id}`;
+      return `<button type="button" data-quick-group="${index}" aria-pressed="${selected?.id === group.id}" title="${esc(hint)}"><span>${esc(label)}${duplicate ? " · " + esc(hint) : ""}</span><small>${esc(group.count)}</small></button>`;
+    }).join("") : "";
+  }
 
   async fetch() {
     const generation = ++this._fetchGeneration;
@@ -19,6 +72,7 @@ export class ProfilePage {
     const params = { limit: String(p.limit), offset: String(p.offset) };
     if (p.query) params.q = p.query;
     if (p.sessionId) params.session_id = p.sessionId;
+    if (p.group) params.group = p.group;
     const refresh = document.getElementById("profile-refresh");
     if (refresh) refresh.disabled = true;
     try {
@@ -39,6 +93,7 @@ export class ProfilePage {
   async selectUser(user, reveal = false) {
     if (!user?.identity) return;
     const p = this.state.profile;
+    if (p.identity !== user.identity) { p.category = ""; p.lifecycle = ""; }
     p.identity = user.identity; p.user = user; p.readerOpen = true; p.items = []; p.detailTotal = Number(user.fact_count) || 0;
     p.detailHasMore = false; p.detailError = "";
     this.renderDirectory(); await this.fetchDetail(false);
@@ -62,7 +117,7 @@ export class ProfilePage {
     const identity = p.identity;
     p.detailLoading = true; p.detailError = ""; this.renderDetail();
     try {
-      const data = await this.api.get("profiles", { identity, limit: "500", offset: String(append ? p.items.length : 0) });
+      const data = await this.api.get("profiles", { identity, ...(p.group ? { group: p.group } : {}), limit: "500", offset: String(append ? p.items.length : 0) });
       if (generation !== this._detailGeneration || identity !== p.identity) return;
       const incoming = (Array.isArray(data.items) ? data.items : []).map(item => ({ ...item, profile_scope: item.profile_scope || item.scope || "", profile_key: item.profile_key || item.key || "", value: item.value == null ? "" : String(item.value) }));
       p.items = append ? [...p.items, ...incoming] : incoming;
@@ -101,10 +156,11 @@ export class ProfilePage {
     if (note) { note.textContent = p.scopeMode ? ["session", "user"].includes(p.scopeMode) ? this.t("profile.scopeMode." + p.scopeMode) : this.t("profile.scopeMode.unknown", p.scopeMode) : ""; note.classList.toggle("hidden", !p.scopeMode); }
     const list = document.getElementById("profile-users");
     const total = document.getElementById("profile-user-total");
+    this.renderGroups();
     if (total) total.textContent = this.t("profile.contact.people", p.total);
     if (list) list.innerHTML = p.listError ? '<div class="inline-feedback" role="alert">' + esc(p.listError) + '<button class="btn btn-sm" data-profile-retry="list">' + esc(this.t("common.retry")) + '</button></div>' : p.users.length ? p.users.map((user, index) => {
       const name = user.manual_alias || user.sender_name || user.sender_id || this.t("profile.unknownUser");
-      const chat = user.last_group_name || (user.last_group_id ? this.t("profile.groupWithId", user.last_group_id) : this.t("profile.privateOrUnknown"));
+      const chat = this.groupPicker.selected?.group_name || this.groupPicker.selected?.group_id || user.last_group_name || (user.last_group_id ? this.t("profile.groupWithId", user.last_group_id) : this.t("profile.privateOrUnknown"));
       const selected = user.identity === p.identity && p.readerOpen;
       const preview = (Array.isArray(user.fact_preview) ? user.fact_preview : []).slice(0, 2);
       const facts = preview.length ? preview.map(item => `<span class="profile-preview-fact"><span class="profile-preview-label">${esc(this.label(item))}</span><span class="profile-preview-value">${esc(item.value)}</span></span>`).join("") : `<span class="profile-preview-empty">${esc(this.t("profile.contact.emptyPreview"))}</span>`;
@@ -123,7 +179,20 @@ export class ProfilePage {
     const p = this.state.profile, u = p.user;
     container.classList.toggle("hidden", !p.readerOpen);
     if (!u) { container.innerHTML = '<div class="profile-reader-empty">' + esc(this.t("profile.selectUser")) + '</div>'; return; }
-    const toolsOpen = Boolean(container.querySelector("#profile-reader-tools")?.open || p.category || p.lifecycle);
+    const toolsOpen = Boolean(container.querySelector("#profile-reader-tools")?.open);
+    const categories = [...new Set([...CATEGORIES, ...p.items.map(row => row.category).filter(Boolean)])];
+    const countByCategory = new Map();
+    for (const item of p.items) {
+      if (p.lifecycle && this.lifecycle(item) !== p.lifecycle) continue;
+      for (const key of new Set(["", item.category])) countByCategory.set(key, (countByCategory.get(key) || 0) + 1);
+    }
+    const categoryButtons = ["", ...categories].map(category => {
+      const count = countByCategory.get(category) || 0;
+      if (category && !count && category !== p.category) return "";
+      const key = category ? "profile.category." + category : "profile.allCategories";
+      const label = this.t(key);
+      return `<button type="button" data-profile-category="${esc(category)}" aria-pressed="${category === p.category}">${esc(label === key ? category : label)}<small>${count}</small></button>`;
+    }).join("");
     const now = Date.now() / 1000;
     const visible = p.items.map((item, index) => ({ item, index })).filter(({ item }) => (!p.category || item.category === p.category) && (!p.lifecycle || this.lifecycle(item, now) === p.lifecycle));
     const scopes = new Map();
@@ -132,7 +201,7 @@ export class ProfilePage {
       if (!scopes.has(source)) scopes.set(source, []);
       scopes.get(source).push(row);
     });
-    let html = `<button type="button" class="btn btn-ghost profile-return" id="profile-person-close"><i data-lucide="arrow-left" aria-hidden="true"></i>${esc(this.t("profile.contact.close"))}</button><header class="profile-reader-header"><div><span class="eyebrow">${esc(this.t("profile.detailBadge"))}</span><h2>${esc(u.manual_alias || u.sender_name || u.sender_id || this.t("profile.unknownUser"))}</h2><p>${esc(u.platform || "")} · ${esc(u.sender_id || "--")}<br>${esc(this.t("profile.recentGroup"))}：${esc(u.last_group_name || (u.last_group_id ? this.t("profile.groupWithId", u.last_group_id) : this.t("profile.privateOrUnknown")))}<br>${esc(this.t("profile.contact.lastSeen"))}：${esc(this._formatTime(u.last_seen_at || u.updated_at))}</p></div><span class="type-tag">${esc(this.t("profile.groupFactCount", p.detailTotal))}</span></header><details id="profile-reader-tools" class="toolbar-details" data-focus-hide${toolsOpen ? " open" : ""}><summary>${esc(this.t("shell.profileTools"))}</summary><div class="toolbar-details-body"><div class="profile-reader-filters"><label>${esc(this.t("profile.category"))}<select class="select input" id="profile-category"><option value="">${esc(this.t("profile.allCategories"))}</option>${CATEGORIES.map(c => `<option value="${c}"${p.category === c ? " selected" : ""}>${esc(this.t("profile.category." + c))}</option>`).join("")}</select></label><label>${esc(this.t("profile.lifecycle"))}<select class="select input" id="profile-lifecycle"><option value="">${esc(this.t("profile.allLifecycle"))}</option>${["stable", "temporary", "expired", "suppressed", "quarantined"].map(c => `<option value="${c}"${p.lifecycle === c ? " selected" : ""}>${esc(this.t("profile.lifecycle." + c))}</option>`).join("")}</select></label></div>`;
+    let html = `<button type="button" class="btn btn-ghost profile-return" id="profile-person-close"><i data-lucide="arrow-left" aria-hidden="true"></i>${esc(this.t("profile.contact.close"))}</button><header class="profile-reader-header"><div><span class="eyebrow">${esc(this.t("profile.detailBadge"))}</span><h2>${esc(u.manual_alias || u.sender_name || u.sender_id || this.t("profile.unknownUser"))}</h2><p>${esc(u.platform || "")} · ${esc(u.sender_id || "--")}<br>${esc(this.t("profile.recentGroup"))}：${esc(u.last_group_name || (u.last_group_id ? this.t("profile.groupWithId", u.last_group_id) : this.t("profile.privateOrUnknown")))}<br>${esc(this.t("profile.contact.lastSeen"))}：${esc(this._formatTime(u.last_seen_at || u.updated_at))}</p></div><span class="type-tag">${esc(this.t("profile.groupFactCount", p.detailTotal))}</span></header><div class="profile-reader-quick"><div class="filter-chips" role="group" aria-label="${esc(this.t("profile.category"))}">${categoryButtons}</div><label>${esc(this.t("profile.lifecycle"))}<select class="select input" id="profile-lifecycle"><option value="">${esc(this.t("profile.allLifecycle"))}</option>${["stable", "temporary", "expired", "suppressed", "quarantined"].map(c => `<option value="${c}"${p.lifecycle === c ? " selected" : ""}>${esc(this.t("profile.lifecycle." + c))}</option>`).join("")}</select></label></div><details id="profile-reader-tools" class="toolbar-details" data-focus-hide${toolsOpen ? " open" : ""}><summary>${esc(this.t("profile.ledger.alias"))}</summary><div class="toolbar-details-body">`;
     html += `<form class="profile-alias-form" id="profile-alias-form"><label for="profile-alias">${esc(this.t("profile.ledger.alias"))}</label><div><input class="input" id="profile-alias" maxlength="80" value="${esc(u.manual_alias || "")}" placeholder="${esc(this.t("profile.ledger.aliasHint"))}"><button type="submit" class="btn btn-secondary btn-sm" id="profile-alias-save">${esc(this.t("common.save"))}</button></div><small>${esc(this.t("profile.ledger.observedNames"))} ${esc((u.observed_names || [u.sender_name]).filter(Boolean).join(" · "))}</small></form></div></details>`;
     if (p.detailError) html += '<div class="inline-feedback" role="alert">' + esc(p.detailError) + '<button class="btn btn-sm" data-profile-retry="detail">' + esc(this.t("common.retry")) + '</button></div>';
     if (!visible.length) html += '<div class="table-empty">' + esc(this.t(p.detailLoading ? "common.loading" : "profile.noFacts")) + '</div>';
@@ -271,15 +340,30 @@ export class ProfilePage {
   initEventListeners() {
     if (this._bound) return; this._bound = true;
     const p = this.state.profile, bind = (id, type, fn) => document.getElementById(id)?.addEventListener(type, fn);
-    bind("profile-refresh", "click", () => this.fetch());
+    bind("profile-refresh", "click", () => this.open());
+    bind("profile-group-clear", "click", () => this.chooseGroup(null));
+    bind("profile-quick-groups", "click", event => {
+      const button = event.target.closest("[data-quick-group]");
+      if (button) this.chooseGroup(this.visibleGroups[Number(button.dataset.quickGroup)]);
+    });
     bind("profile-query", "input", debounce(event => { p.query = event.target.value.trim(); p.offset = 0; this.fetch(); }, 300));
-    bind("profile-session", "input", debounce(event => { p.sessionId = event.target.value.trim(); p.offset = 0; this.fetch(); }, 300));
-    bind("profile-reset", "click", () => { p.query = ""; p.sessionId = ""; p.category = ""; p.lifecycle = ""; p.offset = 0; document.getElementById("profile-query").value = ""; document.getElementById("profile-session").value = ""; this.fetch(); });
+    bind("profile-session", "input", debounce(event => { p.sessionId = event.target.value.trim();
+      if (p.sessionId) { p.group = ""; this.groupPicker.selected = null; this.renderGroups(); }
+      p.offset = 0; this.fetch(); }, 300));
+    this.groupPicker.init();
+    bind("profile-reset", "click", () => { p.query = ""; p.sessionId = ""; p.group = ""; p.category = ""; p.lifecycle = ""; p.offset = 0; document.getElementById("profile-query").value = ""; document.getElementById("profile-session").value = ""; this.chooseGroup(null); });
     bind("profile-prev", "click", () => { if (p.offset > 0) { p.offset = Math.max(0, p.offset - p.limit); this.fetch(); } });
     bind("profile-next", "click", () => { if (p.hasMore) { p.offset += p.limit; this.fetch(); } });
     bind("profile-users", "click", event => { const user = event.target.closest("[data-profile-user]"); if (user) this.selectUser(p.users[Number(user.dataset.profileUser)], true); if (event.target.closest('[data-profile-retry="list"]')) this.fetch(); });
     bind("profile-reader", "click", event => {
       if (event.target.closest("#profile-person-close")) { this.closeUser(); return; }
+      const category = event.target.closest("[data-profile-category]");
+      if (category) {
+        p.category = category.dataset.profileCategory;
+        this.renderDetail();
+        document.querySelector('#profile-reader [data-profile-category][aria-pressed="true"]')?.focus({ preventScroll: true });
+        return;
+      }
       const review = event.target.closest("[data-profile-review]"); if (review) this.reviewItem(p.items[Number(review.dataset.profileIndex)], review.dataset.profileReview, review.dataset.claimId);
       const quarantine = event.target.closest("[data-profile-quarantine]"); if (quarantine) this.quarantineItem(p.items[Number(quarantine.dataset.profileIndex)], quarantine.dataset.profileQuarantine, quarantine.closest(".profile-adoption-control")?.querySelector("[data-profile-pause-reason]")?.value || "");
       const edit = event.target.closest("[data-profile-edit]"); if (edit) this.openItem(p.items[Number(edit.dataset.profileEdit)]);
@@ -288,6 +372,6 @@ export class ProfilePage {
       if (event.target.closest('[data-profile-retry="detail"]')) this.fetchDetail(p.items.length > 0);
     });
     bind("profile-reader", "submit", event => { if (event.target.id === "profile-alias-form") { event.preventDefault(); this.saveAlias(); } });
-    bind("profile-reader", "change", event => { if (event.target.id === "profile-category") p.category = event.target.value; else if (event.target.id === "profile-lifecycle") p.lifecycle = event.target.value; else return; this.renderDetail(); });
+    bind("profile-reader", "change", event => { if (event.target.id === "profile-lifecycle") p.lifecycle = event.target.value; else return; this.renderDetail(); });
   }
 }

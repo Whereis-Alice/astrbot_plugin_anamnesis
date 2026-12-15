@@ -357,6 +357,12 @@ class InitializerFinalizeMixin:
                     "include_source_time_tags": self.config_manager.get(
                         "reflection_engine.include_source_time_tags", True
                     ),
+                    "llm_fallback_provider_ids": self.config_manager.get(
+                        "provider_settings.llm_fallback_provider_ids", []
+                    ),
+                    "llm_call_timeout_seconds": self.config_manager.get(
+                        "provider_settings.llm_call_timeout_seconds", 0
+                    ),
                     "llm_stream_mode": self.config_manager.get(
                         "provider_settings.llm_stream_mode", "auto"
                     ),

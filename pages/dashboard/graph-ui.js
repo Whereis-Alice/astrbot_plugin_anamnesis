@@ -2,8 +2,8 @@
   "use strict";
 
   /* ================================================================
-     Graph UI — 2D Knowledge Graph Controller
-     Bridges page_api data → Graph2D renderer
+     Graph UI — shared 2D/3D controller
+     One filtered snapshot and selection for both renderers.
      ================================================================ */
 
   const state = {
@@ -15,6 +15,13 @@
     hasLoadedOverview: false,
     isGraphReady: false,
     overviewMode: null, /* "limited" | "full" | null */
+    viewMode: "2d",
+    active: true,
+    linksVisible: false,
+    motion: !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
+    layout: 0,
+    scene: null,
+    viewRequest: 0,
   };
 
   const EXPANDED_GRAPH_LIMITS = {
@@ -106,6 +113,18 @@
     dom.legend = document.getElementById("graph-legend");
     dom.canvas = document.getElementById("graph-canvas");
     dom.canvasState = document.getElementById("graph-canvas-state");
+    dom.mode = document.getElementById("graph-mode");
+    dom.nodeList = document.getElementById("graph-node-list");
+    dom.resetCamera = document.getElementById("graph-reset-camera");
+    dom.linksVisible = document.getElementById("graph-links-visible");
+    dom.space = document.getElementById("graph-view-3d");
+    dom.controls = document.getElementById("graph-space-controls");
+    dom.motion = document.getElementById("graph-motion");
+    dom.page = document.getElementById("page-graph");
+    dom.dialog = document.getElementById("graph-nodes-dialog");
+    dom.nodeQuery = document.getElementById("graph-nodes-query");
+    dom.options = document.getElementById("graph-nodes-options");
+    dom.more = document.getElementById("graph-nodes-more");
 
     if (!dom.canvas) return;
 
@@ -124,38 +143,170 @@
       if (e.key === "Enter") { e.preventDefault(); focusMemory(); }
     });
 
-    /* Init Graph2D */
-    if (window.Graph2D && typeof window.Graph2D.init === "function") {
+    if (window.Graph2D?.init) {
       window.Graph2D.init(dom.canvas, {
-        onNodeClick: function(nodeId) {
-          selectNode(nodeId, false);
-        },
-        onNodeDblClick: function(nodeId) {
-          selectNode(nodeId, true);
-        },
-        onNodeHover: function(nodeId) {
-          /* Tooltip could go here */
-        },
-        onBackgroundClick: function() {
-          clearSelection();
-        },
+        onNodeClick: selectNode, onNodeDblClick: selectNode, onBackgroundClick: clearSelection,
       });
       state.isGraphReady = true;
       setCanvasMessage(window.t("graph.canvasDefault"), false);
     } else {
       setCanvasMessage(window.t("graph2d.moduleFail"), false);
     }
+    dom.mode?.addEventListener("change", () => chooseView(dom.mode.value));
+    dom.resetCamera?.addEventListener("click", () => {
+      state.selectedNodeId = state.selectedMemoryId = null;
+      if (state.viewMode === "3d") state.scene?.resetView();
+      else window.Graph2D?.clearSelection();
+      window.lmClosePeek?.();
+    });
+    dom.linksVisible?.addEventListener("click", () => {
+      state.linksVisible = !state.linksVisible;
+      dom.linksVisible.setAttribute("aria-pressed", String(state.linksVisible));
+      state.scene?.setShowAllRelations(state.linksVisible);
+    });
+    dom.motion?.addEventListener("click", () => {
+      state.motion = !state.motion;
+      state.scene?.setMotionEnabled(state.motion);
+      updateMotionLabel();
+    });
+    dom.sessionInput?.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !state.isLoading) {
+        event.preventDefault();
+        if (dom.queryInput.value.trim()) runQuery();
+        else fetchOverview(state.overviewMode === "full");
+      }
+    });
+    dom.nodeList?.addEventListener("click", () => {
+      dom.nodeQuery.value = "";
+      renderNodeList();
+      dom.dialog.showModal();
+    });
+    dom.nodeQuery?.addEventListener("input", () => renderNodeList());
+    dom.more?.addEventListener("click", () => renderNodeList(true));
+    dom.options?.addEventListener("click", event => {
+      const button = event.target.closest("[data-node-id]");
+      if (!button) return;
+      dom.dialog.close();
+      selectNode(button.dataset.nodeId);
+    });
+    updateMotionLabel();
+    try {
+      if (localStorage.getItem(window.AnamStorage.key("graph-view")) === "3d") chooseView("3d");
+    } catch { /* The current view also works without browser storage. */ }
 
     window.addEventListener("languagechange", function() {
       initLabels();
       setOverviewButtonLabel();
+      updateMotionLabel();
       if (state.payload) renderLegend(state.payload);
+      if (dom.dialog?.open) renderNodeList();
+      if (state.scene) state.scene.canvas.setAttribute("aria-label", window.t("graph.view3d"));
       if (!state.payload && dom.canvasState && dom.canvasState.textContent) {
         setCanvasMessage(window.t("graph.canvasDefault"), false);
       }
     });
 
     /* app.js starts loading after the host Bridge reports ready. */
+  }
+
+  function updateMotionLabel() {
+    if (!dom.motion) return;
+    dom.motion.textContent = window.t(state.motion ? "graph.pause" : "graph.resume");
+    dom.motion.setAttribute("aria-pressed", String(state.motion));
+  }
+
+  function activeRenderer() {
+    return state.viewMode === "3d" ? state.scene : window.Graph2D;
+  }
+
+  window.lmSetGraphActive = function(active) {
+    state.active = active;
+    const spatial = state.viewMode === "3d";
+    window.Graph2D?.setActive?.(active && !spatial);
+    state.scene?.setActive(active && spatial);
+    document.documentElement.setAttribute?.("data-graph-view", active && spatial ? "3d" : "2d");
+  };
+
+  async function chooseView(mode) {
+    const request = ++state.viewRequest;
+    let spatial = mode === "3d";
+    dom.mode.value = spatial ? "3d" : "2d";
+    if (spatial && !state.scene) {
+      dom.mode.setAttribute("aria-busy", "true");
+      try {
+        const { default: Scene } = await import(document.getElementById("graph-3d-module").href);
+        if (request !== state.viewRequest) return;
+        const scene = new Scene();
+        try {
+          dom.space.hidden = false;
+          scene.init(dom.space, {
+            onNodeClick: selectNode, onBackgroundClick: clearSelection,
+            onError: () => {
+              if (scene !== state.scene) return;
+              state.scene = window.Graph3D = null;
+              scene.destroy();
+              if (state.viewMode === "3d") {
+                window.lmShowToast?.(window.t("graph.spaceError"), true);
+                chooseView("2d");
+              }
+            },
+          });
+          scene.setMotionEnabled(state.motion);
+          scene.setShowAllRelations(state.linksVisible);
+          state.scene = window.Graph3D = scene;
+        } catch (error) {
+          if (scene.dust) scene.destroy();
+          else scene.renderer?.dispose();
+          dom.space.replaceChildren();
+          throw error;
+        }
+      } catch {
+        if (request !== state.viewRequest) return;
+        spatial = false;
+        window.lmShowToast?.(window.t("graph.spaceError"), true);
+      }
+    }
+    if (request !== state.viewRequest) return;
+    state.viewMode = spatial ? "3d" : "2d";
+    dom.mode.value = state.viewMode;
+    dom.mode.removeAttribute("aria-busy");
+    dom.space.hidden = dom.controls.hidden = !spatial;
+    dom.canvas.hidden = spatial;
+    dom.page.classList.toggle("graph-space-mode", spatial);
+    window.lmSetGraphActive(state.active);
+    try { localStorage.setItem(window.AnamStorage.key("graph-view"), state.viewMode); } catch { /* session only */ }
+    if (state.payload) {
+      paintSnapshot();
+      renderLegend(state.payload);
+    }
+  }
+
+  function renderNodeList(append = false) {
+    if (!append) {
+      const query = dom.nodeQuery.value.trim().toLocaleLowerCase();
+      state.matches = Array.from(state.graphIndex?.nodeMap.values() || []).filter(node =>
+        [node.id, node.label, node.canonical_value, typeLabel(node.type)].join(" ").toLocaleLowerCase().includes(query)
+      ).sort((a, b) => (Number(b.degree) || 0) - (Number(a.degree) || 0));
+      state.shown = 0;
+      dom.options.replaceChildren();
+      dom.options.scrollTop = 0;
+    }
+    for (const node of state.matches.slice(state.shown, state.shown + 80)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-ghost memory-group-option";
+      button.dataset.nodeId = String(node.id);
+      button.setAttribute("aria-pressed", String(Number(node.id) === state.selectedNodeId));
+      const label = document.createElement("span");
+      label.textContent = node.label || node.canonical_value || window.t("graph.unnamedNode");
+      const detail = document.createElement("small");
+      detail.textContent = typeLabel(node.type) + " · #" + node.id;
+      button.append(label, detail);
+      dom.options.append(button);
+      state.shown++;
+    }
+    if (!state.shown) dom.options.textContent = window.t("common.noData");
+    dom.more.hidden = state.shown >= state.matches.length;
   }
 
   /* Expose for app.js lazy-load */
@@ -296,64 +447,35 @@
     state.payload = payload;
     state.graphIndex = buildGraphIndex(payload.snapshot || {});
 
-    if (!payload.enabled) {
-      setCanvasMessage(window.t("graph.disabledCanvas"), false);
-      renderLegend(payload);
-      return;
-    }
-
-    var snapshot = payload.snapshot || {};
-    var hasGraphData = Boolean((snapshot.nodes || []).length);
-    var shouldFocusSelection = hasGraphData &&
-      focusSelection !== false &&
-      payload.mode !== "overview";
-
-    if (!shouldFocusSelection) {
-      state.selectedNodeId = null;
-      state.selectedMemoryId = null;
-      if (state.isGraphReady && window.Graph2D) {
-        window.Graph2D.selection = null;
-        if (window.Graph2D.renderer) window.Graph2D.renderer._selection = null;
-      }
-    }
-
-    /* Delegate to Graph2D renderer */
-    if (state.isGraphReady) {
-      if (hasGraphData) {
-        /* 布局期间显示「正在生成图谱布局…」，完成后由回调清除（#248）。 */
-        setCanvasMessage(window.t("graph.layouting"), true);
-      } else {
-        setCanvasMessage(window.t("graph.canvasEmpty"), false);
-      }
-      window.Graph2D.loadData(payload, {
-        onLayoutDone: function() {
-          if (state.graphIndex && state.graphIndex.nodeMap.size > 0) {
-            setCanvasMessage("", false);
-          }
-        },
-      });
-    }
-
-    /* Auto-select based on payload mode */
-    if (shouldFocusSelection) {
+    state.selectedNodeId = state.selectedMemoryId = null;
+    if (payload.enabled && state.graphIndex.nodeMap.size && focusSelection !== false && payload.mode !== "overview") {
       ensureSelection(payload);
-    } else if (!hasGraphData) {
-      state.selectedNodeId = null;
-      state.selectedMemoryId = null;
     }
-
+    if (dom.dialog?.open) renderNodeList();
+    paintSnapshot();
     renderLegend(payload);
-
-    /* Apply selection to Graph2D */
-    if (state.isGraphReady) {
-      if (state.selectedNodeId !== null) {
-        window.Graph2D.selectNode(state.selectedNodeId);
-      } else if (state.selectedMemoryId !== null) {
-        window.Graph2D.selectMemory(state.selectedMemoryId);
-      }
-    }
-
     if (window.lmFetchGraphStats) window.lmFetchGraphStats();
+  }
+
+  function paintSnapshot() {
+    const payload = state.payload;
+    const renderer = activeRenderer();
+    if (!renderer) return;
+    const generation = ++state.layout;
+    const hasData = payload.enabled && state.graphIndex.nodeMap.size > 0;
+    dom.nodeList.disabled = !hasData;
+    dom.resetCamera.disabled = !hasData;
+    renderer.selection = null;
+    if (state.viewMode === "2d" && renderer.renderer) renderer.renderer._selection = null;
+    setCanvasMessage(window.t(!payload.enabled ? "graph.disabledCanvas" :
+      hasData ? "graph.layouting" : "graph.canvasEmpty"), Boolean(hasData));
+    renderer.loadData(hasData ? payload : { snapshot: { nodes: [], edges: [] } }, {
+      onLayoutDone() {
+        if (generation === state.layout && hasData) setCanvasMessage("", false);
+      },
+    });
+    if (state.selectedNodeId !== null) renderer.selectNode(state.selectedNodeId);
+    else if (state.selectedMemoryId !== null) renderer.selectMemory(state.selectedMemoryId);
   }
 
   /* ================================================================
@@ -411,20 +533,18 @@
     if (!state.payload) return;
     state.selectedNodeId = null;
     state.selectedMemoryId = null;
-    if (state.isGraphReady) window.Graph2D.clearSelection();
+    activeRenderer()?.clearSelection();
     if (window.lmClosePeek) window.lmClosePeek();
   }
 
-  function selectNode(nodeId, focusCamera) {
+  function selectNode(nodeId) {
     nodeId = numericId(nodeId);
     if (nodeId === null) return;
     if (!state.graphIndex || !state.graphIndex.nodeMap.has(nodeId)) return;
     state.selectedNodeId = nodeId;
     state.selectedMemoryId = null;
 
-    if (state.isGraphReady) {
-      window.Graph2D.selectNode(nodeId);
-    }
+    activeRenderer()?.selectNode(nodeId);
 
     /* Show in peek panel */
     var node = state.graphIndex.nodeMap.get(nodeId);
@@ -439,9 +559,7 @@
     state.selectedMemoryId = memoryId;
     state.selectedNodeId = null;
 
-    if (state.isGraphReady) {
-      window.Graph2D.selectMemory(memoryId);
-    }
+    activeRenderer()?.selectMemory(memoryId);
 
     /* Show in peek panel */
     var memory = state.graphIndex.memoryMap.get(memoryId);
@@ -468,20 +586,30 @@
     var nodeTypes = summary.node_type_breakdown || {};
     var relTypes = summary.relation_breakdown || {};
 
-    var chips = Object.entries(nodeTypes).sort(function(a, b) { return b[1] - a[1]; })
-      .map(function(e) {
-        return '<span class="legend-chip"><span class="dot" style="background:' +
-          (NODE_TYPE_COLORS[e[0]] || NODE_TYPE_COLORS.other) + '"></span>' +
-          typeLabel(e[0]) + ' &middot; ' + e[1] + '</span>';
-      });
-
-    var rchips = Object.entries(relTypes).sort(function(a, b) { return b[1] - a[1]; }).slice(0, 4)
-      .map(function(e) {
-        return '<span class="legend-chip">' + relationLabel(e[0]) + ' &middot; ' + e[1] + '</span>';
-      });
-
-    dom.legend.innerHTML = chips.concat(rchips).join("") ||
-      '<span class="legend-chip">' + window.t("graph.legendEmpty") + '</span>';
+    const palette = state.viewMode === "3d" ? window.GraphShared.spaceColors : NODE_TYPE_COLORS;
+    if (!dom.legend.replaceChildren) return;
+    dom.legend.replaceChildren();
+    const chip = (text, color) => {
+      const el = document.createElement("span");
+      el.className = "legend-chip";
+      if (color) {
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        dot.style.backgroundColor = color;
+        el.append(dot);
+      }
+      el.append(String(text));
+      dom.legend.append(el);
+    };
+    for (const [key, count] of Object.entries(nodeTypes).sort((a,b) => b[1] - a[1])) {
+      chip(typeLabel(key) + " · " + count, palette[key] || palette.other);
+    }
+    if (state.viewMode !== "3d") {
+      for (const [key, count] of Object.entries(relTypes).sort((a,b) => b[1] - a[1]).slice(0,4)) {
+        chip(relationLabel(key) + " · " + count);
+      }
+    }
+    if (!dom.legend.childElementCount) chip(window.t("graph.legendEmpty"));
   }
 
   /* ================================================================

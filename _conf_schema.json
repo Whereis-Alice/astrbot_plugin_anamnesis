@@ -61,6 +61,25 @@
         "default": "",
         "invisible": false
       },
+      "llm_fallback_provider_ids": {
+        "description": "备用 LLM 模型 ID",
+        "hint": "按顺序填写最多 3 个不同的 ID。默认不启用。主模型调用失败时，将把同一提示词和对话内容发给备用模型。",
+        "type": "list",
+        "default": [],
+        "invisible": true
+      },
+      "llm_call_timeout_seconds": {
+        "description": "单次 LLM 调用超时（秒）",
+        "hint": "0 表示不额外限制。可设为 1–600 秒，每个模型单独计时。",
+        "type": "int",
+        "default": 0,
+        "slider": {
+          "min": 0,
+          "max": 600,
+          "step": 1
+        },
+        "invisible": true
+      },
       "llm_stream_mode": {
         "description": "记忆处理流式调用",
         "hint": "auto：先非流式，模型明确不支持时自动改用流式；always：始终流式；never：始终非流式。只保存完整响应，流中断时不写入记忆。",

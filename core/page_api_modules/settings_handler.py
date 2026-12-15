@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 from astrbot.api import logger
 from quart import request
+
 from ..settings_catalog import COMMON_SETTINGS
 
 
 class SettingsHandler:
-    def __init__(self, utils):
+    def __init__(self, utils, plugin=None) -> None:
+        self.plugin = plugin
         self.utils = utils
         self.root = Path(__file__).resolve().parents[2]
 
@@ -37,7 +40,58 @@ class SettingsHandler:
         except (OSError, ValueError):
             return {}
 
-    def describe(self, config_manager, language="zh"):
+    @staticmethod
+    def _project(config: dict, fields: dict) -> dict:
+        """Only return editor fields, even when the host keeps extra settings."""
+        result = {}
+        for path, field in fields.items():
+            parts = path.split(".")
+            target = result
+            for key in parts[:-1]:
+                target = target.setdefault(key, {})
+            target[parts[-1]] = SettingsHandler._lookup(config, path, field["default"])
+        return result
+
+    def _provider_choices(self, data: dict) -> None:
+        context = getattr(self.plugin, "context", None)
+        methods = {
+            "provider_settings.embedding_provider_id": "get_all_embedding_providers",
+            "provider_settings.llm_provider_id": "get_all_providers",
+        }
+        for section in data["sections"]:
+            if section["key"] != "provider_settings":
+                continue
+            for field in section["fields"]:
+                path = field["path"]
+                if path not in methods:
+                    continue
+                getter = getattr(context, methods[path], None)
+                if not callable(getter):
+                    continue
+                try:
+                    ids = [provider.meta().id for provider in getter()]
+                except Exception:
+                    logger.debug("无法获取可用模型，保留手动输入模式")
+                    continue
+                # A datalist suggests live IDs while preserving manually set and offline IDs.
+                field["suggestions"] = list(dict.fromkeys(
+                    item for item in ids if isinstance(item, str) and item
+                ))
+
+    @staticmethod
+    def _validate_input(updates: dict, fields: dict) -> None:
+        types = {"int": (int,), "float": (int, float), "bool": (bool,),
+                 "string": (str,), "text": (str,), "list": (list,)}
+        for path, value in updates.items():
+            field = fields.get(path)
+            if not field:
+                raise ValueError(f"未知或不可修改的配置项: {path}")
+            if type(value) not in types[field["type"]]:
+                raise ValueError(f"{path} 需要 {field['type']} 类型")
+            if field.get("options") and value not in field["options"]:
+                raise ValueError(f"{path} 选项无效")
+
+    def describe(self, config_manager, language: str = "zh") -> dict[str, Any]:
         schema = self._schema()
         locale = self._locale(language)
         config = config_manager.get_saved_settings()
@@ -85,22 +139,29 @@ class SettingsHandler:
                     "hint": translated.get("hint", meta.get("hint", "")),
                     "fields": fields,
                 })
-        return {"sections": sections, "config": config, "reload_required": True}
+        fields = {f["path"]: f for section in sections for f in section["fields"]}
+        return {"sections": sections, "config": self._project(config, fields), "reload_required": True}
 
-    async def get_config(self, config_manager):
+    async def get_config(self, config_manager) -> dict[str, Any]:
         try:
-            return self.utils.ok(self.describe(config_manager, request.args.get("lang", "zh")))
+            language = request.args.get("lang", "zh")
+            data = await asyncio.to_thread(self.describe, config_manager, language)
+            self._provider_choices(data)
+            return self.utils.ok(data)
         except Exception:
             logger.exception("读取配置页面失败")
             return self.utils.error("读取配置失败，请查看插件日志")
 
-    async def update_config(self, config_manager):
+    async def update_config(self, config_manager) -> dict[str, Any]:
         payload = await request.get_json(silent=True)
         if not isinstance(payload, dict) or not isinstance(payload.get("updates"), dict):
             return self.utils.error("必须提供 updates 配置对象")
         try:
-            allowed = {field["path"] for section in self.describe(config_manager)["sections"] for field in section["fields"]}
-            result = await asyncio.to_thread(config_manager.save_settings, payload["updates"], allowed)
+            data = await asyncio.to_thread(self.describe, config_manager)
+            fields = {f["path"]: f for section in data["sections"] for f in section["fields"]}
+            self._validate_input(payload["updates"], fields)
+            result = await asyncio.to_thread(config_manager.save_settings, payload["updates"], set(fields))
+            result["config"] = self._project(result["config"], fields)
             return self.utils.ok(result)
         except Exception as error:
             logger.warning("保存插件配置失败: %s", error)

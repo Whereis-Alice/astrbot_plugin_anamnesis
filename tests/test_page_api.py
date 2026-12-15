@@ -1371,11 +1371,15 @@ class TestRouteRegistration:
         plugin = FakePlugin()
         api = PluginPageApi(plugin)
         api.register_routes()
-        assert len(plugin._api_routes) == 59
+        assert len(plugin._api_routes) == 64
 
         paths = {route for route, _, _, _ in plugin._api_routes}
         prefix = PAGE_API_PREFIX
         assert f"{prefix}/stats" in paths
+        assert f"{prefix}/usage" in paths
+        assert f"{prefix}/channels" in paths
+        assert f"{prefix}/memories/lineage" in paths
+        assert f"{prefix}/external/audit" in paths
         assert f"{prefix}/memories" in paths
         assert f"{prefix}/memories/groups" in paths
         assert f"{prefix}/operations/delete/start" in paths

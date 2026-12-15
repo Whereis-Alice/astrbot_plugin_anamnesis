@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import time
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,6 +36,18 @@ class PluginReadService:
         self._rate = {}
         self.registered = False
         self._closing = False
+        self._audit: deque[dict] = deque(maxlen=200)
+
+    def _record_action(self, action: str, identifier: str | None, status: str = "ok") -> None:
+        # Only internal grant IDs are passed in. Do not record user-supplied tokens,
+        # queries, origins, labels, error strings or recalled text.
+        self._audit.appendleft({
+            "action": action, "grant_id": identifier, "status": status, "created_at": time.time()
+        })
+
+    def recent_audit(self, limit: int = 50) -> list[dict]:
+        """Return a copy of the newest bounded audit rows for the admin page."""
+        return [row.copy() for row in list(self._audit)[:limit]]
 
     @staticmethod
     def _valid_origin(origin):
@@ -152,6 +165,7 @@ class PluginReadService:
                 "token_hash": hashlib.sha256(token.encode()).hexdigest()}
             grants[identifier] = record
             await self._replace_grants(grants)
+            self._record_action("issue", identifier)
             return {k: v for k, v in record.items() if k != "token_hash"} | {"grant": identifier + "." + token}
 
     async def revoke(self, identifier):
@@ -159,9 +173,11 @@ class PluginReadService:
             await self._load()
             await self._prune_expired()
             grants = dict(self._grants)
-            grants.pop(str(identifier), None)
+            removed = grants.pop(str(identifier), None)
             await self._replace_grants(grants)
             self._rate.pop(str(identifier), None)
+            if removed:
+                self._record_action("revoke", removed["id"])
         return {"revoked": True}
 
     async def _authorize(self, token, *, consume=False):
@@ -226,13 +242,26 @@ class PluginReadService:
             raise RuntimeError("Anamnesis 只读服务尚未就绪")
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("limit 应为 1–20 的整数")
-        grant = await self._authorize(token, consume=True)
+        action = "recent" if query is None else "search"
+        try:
+            grant = await self._authorize(token, consume=True)
+        except PermissionError:
+            self._record_action(action, None, "denied")
+            raise
         task = None
         try:
             event = self._event(grant, origin)
             task = asyncio.create_task(self._read_granted(query, token, grant, event, origin, limit))
             self._reads.add(task)
-            return await asyncio.wait_for(task, timeout=10)
+            result = await asyncio.wait_for(task, timeout=10)
+            self._record_action(action, grant["id"])
+            return result
+        except PermissionError:
+            self._record_action(action, grant["id"], "denied")
+            raise
+        except Exception:
+            self._record_action(action, grant["id"], "error")
+            raise
         finally:
             if task is not None:
                 self._reads.discard(task)

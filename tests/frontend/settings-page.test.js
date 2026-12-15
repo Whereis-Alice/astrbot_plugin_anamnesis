@@ -66,3 +66,61 @@ test("refresh during a save cannot replace the disabled editor with old values",
   await saving;
   assert.equal(page.fields().length, fields.length);
 });
+
+test("global search includes hidden advanced options and category selection truly filters", () => {
+  const { page, elements } = setup({});
+  page.sections.push({ key: "advanced", fields: [
+    { path: "advanced.strategy", value: "rrf", default: "rrf", options: ["rrf"], option_labels: ["加权融合"], common: false },
+  ] });
+  page.query = "加权融合";
+  page.render();
+  assert.match(elements["settings-sections"].innerHTML, /advanced.strategy/);
+  page.query = "";
+  page.mode = "advanced";
+  page.category = "advanced";
+  page.render();
+  assert.doesNotMatch(elements["settings-sections"].innerHTML, /retrieval.timeout/);
+  assert.match(elements["settings-sections"].innerHTML, /advanced.strategy/);
+  page.category = "";
+  page.render();
+  assert.match(elements["settings-sections"].innerHTML, /retrieval.timeout/);
+});
+
+test("non-default view, reset and invalid fields preserve typed drafts", () => {
+  const { page, elements } = setup({});
+  const field = page.fields()[1];
+  field.default = 0;
+  page.mode = "modified";
+  page.render();
+  assert.match(elements["settings-sections"].innerHTML, /data-reset-path="retrieval.timeout"/);
+  assert.doesNotMatch(elements["settings-sections"].innerHTML, /identity.sessions/);
+  page.change(input(field.path, "-2"));
+  assert.equal(elements["settings-problem"].hidden, false);
+  page.setDraft(field, field.default);
+  page.render();
+  assert.equal(page.draft.get(field.path), 0);
+  assert.equal(page.invalid.size, 0);
+  assert.doesNotMatch(elements["settings-sections"].innerHTML, /retrieval.timeout/);
+});
+
+test("fallback changes require confirmation and retain order", async () => {
+  const posts = [], { page } = setup({ async post(path, body) { posts.push(body); return {}; } });
+  const path = "provider_settings.llm_fallback_provider_ids";
+  page.sections[0].fields.push({ path, type: "list", value: [], default: [] });
+  page.change(input(path, "a\na"));
+  assert.equal(page.invalid.size, 1);
+  page.change(input(path, " b\na"));
+  let visible = false;
+  page.peek = {
+    open() { visible = true; },
+    close() { visible = false; },
+    showConfirmDialog: async () => { assert.equal(visible, true); return false; },
+  };
+  await page.save();
+  assert.equal(posts.length, 0);
+  assert.deepEqual(page.draft.get(path), ["b", "a"]);
+  assert.equal(visible, false);
+  page.peek.showConfirmDialog = async () => true;
+  await page.save();
+  assert.deepEqual(posts, [{ updates: { [path]: ["b", "a"] } }]);
+});

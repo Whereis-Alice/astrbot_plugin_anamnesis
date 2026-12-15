@@ -1,0 +1,60 @@
+/* Detailed plugin settings use the active skin's controls and palette. */
+.settings-filter-bar { align-items: center; }
+.settings-filter-bar .settings-view-tabs { max-width: 100%; flex-wrap: wrap; }
+.settings-view-tab, .settings-presets button {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  padding: 8px 12px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.settings-view-tab.is-active, .settings-presets button[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-card));
+  color: var(--text-primary);
+}
+.settings-category-control { min-width: 0; max-width: 100%; }
+.settings-category-control span { flex-shrink: 0; }
+.settings-category-control .input { min-width: 0; max-width: 260px; }
+.settings-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.settings-presets button {
+  display: grid;
+  gap: 4px;
+  background: var(--bg-card);
+  border-color: var(--border-color);
+  text-align: left;
+  line-height: 1.55;
+}
+.settings-presets button:hover, .settings-view-tab:hover { border-color: var(--accent); }
+.settings-presets button span { font-size: 12px; color: var(--text-secondary); }
+.settings-default, .settings-search-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.settings-search-summary { margin-bottom: 12px; }
+.settings-default { margin-top: 4px; }
+.settings-default .btn { padding: 3px 6px; min-height: 25px; }
+.settings-default .btn:disabled, #settings-problem[hidden] { display: none; }
+.settings-default .btn:not(:disabled) { color: var(--accent); }
+.settings-field-error:empty { display: none; }
+#settings-problem { color: var(--danger, #ce5252); }
+@media (max-width: 600px) {
+  .settings-filter-bar .settings-view-tabs, .settings-category-control { width: 100%; }
+  .settings-view-tab { flex: 1; padding-inline: 6px; }
+  .settings-filter-bar .input { min-width: 0; }
+  .settings-filter-bar #settings-search { flex: 1 0 100%; }
+  .settings-category-control .input { max-width: none; }
+}

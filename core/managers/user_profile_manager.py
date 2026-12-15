@@ -242,6 +242,7 @@ class UserProfileManager(UserProfileLedgerMixin, UserProfileDirectoryMixin, User
         identity: str | None = None,
         source_session_id: str | None = None,
         key_query: str | None = None,
+        group_key: str | None = None,
         limit: int = 200,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -278,6 +279,10 @@ class UserProfileManager(UserProfileLedgerMixin, UserProfileDirectoryMixin, User
             condition, session_params = self._profile_session_condition(source_session_id)
             clauses.append(condition)
             params.extend(session_params)
+        if group_key:
+            condition, group_params = self._group_filter_condition(group_key)
+            clauses.append(condition)
+            params.extend(group_params)
         if key_query:
             clauses.append("profile_key LIKE ? ESCAPE '\\'")
             escaped = (
@@ -326,7 +331,8 @@ class UserProfileManager(UserProfileLedgerMixin, UserProfileDirectoryMixin, User
             session_rows = await cursor.fetchall()
 
         return {
-            "items": await self._enrich_profile_rows([dict(row) for row in rows]),
+            "items": self._scope_profile_rows_for_group(
+                await self._enrich_profile_rows([dict(row) for row in rows]), group_key),
             "total": total,
             "limit": limit,
             "offset": offset,

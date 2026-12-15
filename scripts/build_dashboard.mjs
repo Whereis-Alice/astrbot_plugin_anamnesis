@@ -19,11 +19,23 @@ const used = [...new Set(sources().flatMap(path => [...read(path).matchAll(/data
 for (const name of used) if (!icons[name]) throw new Error(`Missing local icon ${name}: add its Lucide icon data to vendor/lucide-icons.json`);
 const subset = `/*! Lucide icon subset; ISC, see vendor/LUCIDE_LICENSE. */\nwindow.AnamIcons=${JSON.stringify(Object.fromEntries(used.map(name => [name, icons[name]])))};\n${read("vendor/lucide-runtime.js")}`;
 const graphFiles = ["graph-shared.js", "graph-layout-core.js", "graph-renderer.js", "graph-interaction.js", "graph-2d.js", "graph-ui.js"];
-const css = await transform(["styles.css", "workflows.css", "administration.css", "art-direction.css", "skins.css"].map(read).join("\n"), { loader: "css", minify: true });
+const css = await transform(["styles.css", "workflows.css", "administration.css", "art-direction.css", "skins.css", "graph-3d.css", "appearance.css", "diagnostics.css", "workspace.css", "settings.css"].map(read).join("\n"), { loader: "css", minify: true });
 const base = await transform(subset + "\n;\n" + read("i18n.js"), { loader: "js", target: "es2020", minify: true, legalComments: "inline" });
 const graph = await transform(graphFiles.map(name => read(name) + "\n;").join("\n"), { loader: "js", target: "es2020", minify: true });
 const app = await build({ absWorkingDir: dashboard, entryPoints: ["app.js"], bundle: true, minify: true, format: "iife", platform: "browser", target: "es2020", write: false, legalComments: "inline" });
 const artifacts = new Map([["styles.min.css", css.code], ["base.min.js", base.code], ["graph.min.js", graph.code], ["app.min.js", app.outputFiles[0].text]]);
+// The host rewrites the module URL. Embed the worker to support opaque plugin frames.
+const bundle3D = { absWorkingDir: dashboard, bundle: true, minify: true,
+  target: "es2020", write: false, legalComments: "inline" };
+const worker = await build({ ...bundle3D, entryPoints: ["graph-3d-worker.js"], format: "iife" });
+const scene = await build({ ...bundle3D, entryPoints: ["graph-3d.js"], format: "esm",
+  supported: { "template-literal": false },
+  define: { __GRAPH_3D_WORKER_SOURCE__: JSON.stringify(worker.outputFiles[0].text) } });
+artifacts.set("graph-3d.min.js", scene.outputFiles[0].text);
+const packages = ["three", "d3-force-3d", "d3-binarytree", "d3-octree", "d3-quadtree", "d3-dispatch", "d3-timer"];
+artifacts.set("graph-3d.LICENSE.txt", packages.map(name =>
+  name + "\n" + readFileSync(join(root, "node_modules", name, "LICENSE"), "utf8").replace(/\r\n/g, "\n")
+).join("\n"));
 mkdirSync(output, { recursive: true });
 let stale = false;
 for (const [name, content] of artifacts) {

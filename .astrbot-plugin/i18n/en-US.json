@@ -46,6 +46,14 @@
         "description": "LLM Model ID",
         "hint": "The large language model ID used for summarizing conversations and evaluating memory importance. Leave blank to use AstrBot default. A model with strong reasoning capabilities is recommended."
       },
+      "llm_fallback_provider_ids": {
+        "description": "Fallback LLM IDs",
+        "hint": "Up to three unique IDs in priority order. Off by default. On failure, fallback models receive the same prompt and conversation content."
+      },
+      "llm_call_timeout_seconds": {
+        "description": "LLM call timeout (seconds)",
+        "hint": "Zero adds no timeout. Set 1–600 seconds to limit each provider separately."
+      },
       "llm_stream_mode": {
         "description": "Memory LLM Streaming",
         "hint": "auto: try non-streaming first and switch only when explicitly unsupported; always: stream; never: non-stream. Only complete responses are saved; interrupted streams do not create memories.",

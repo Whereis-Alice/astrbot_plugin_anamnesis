@@ -104,6 +104,7 @@
   global.GraphShared = {
     CFG: CFG,
     TYPE_COLORS: TYPE_COLORS,
+    spaceColors: { topic: "#8bbdff", person: "#ffd18c", fact: "#85efd6", summary: "#e0a0ff", other: "#b2bed9" },
     isDark: isDark,
     clamp: clamp,
     lerp: lerp,

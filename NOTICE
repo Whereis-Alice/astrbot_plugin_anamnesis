@@ -19,6 +19,11 @@ Copyright (c) 2026 Whereis-Alice
 b8aaaec2c1232ec2c86fce22cec066a0069018e0。历史对账、检索扩窗、融合、
 生命周期、分步回忆、去重、作用域迁移与页面交互按本分支结构重新适配。
 
+3.9.0 的星图渲染器、三维布局、引力模拟与星图标签样式改编自上游
+256aeab4b07a6184617c3ef9968d927cedb5f72e（lxfight），沿用 AGPL-3.0。
+主题中的 cat.png、ink-dark.webp 与 ink-light.webp 也来自上述上游版本。
+Three.js 和 d3 依赖许可见 pages/dashboard/assets/graph-3d.LICENSE.txt。
+
 原项目以 AGPL-3.0 授权发布，其版权归原作者所有。本项目在 AGPL-3.0 允许的范围内
 对其进行了重命名、重构与继续开发，并**继续以 AGPL-3.0 发布**。完整许可证文本见
 同目录下的 LICENSE 文件。

@@ -308,12 +308,15 @@ class PluginInitializer(InitializerFaissMixin, InitializerFinalizeMixin):
                     f"Provider {llm_id} 不是聊天 Provider 类型，已忽略该配置。"
                 )
 
-        if not self.llm_provider:
+        fallback_ids = self.config_manager.get("provider_settings.llm_fallback_provider_ids", [])
+        # An explicitly configured chain must not silently widen to an unrelated
+        # default provider if the selected primary is missing.
+        if not self.llm_provider and not (llm_id and fallback_ids):
             try:
-                if silent and not self.context.get_all_providers():
-                    self.llm_provider = None
-                    return
-                default_provider = self.context.get_using_provider()
+                default_provider = (
+                    None if silent and not self.context.get_all_providers()
+                    else self.context.get_using_provider()
+                )
                 if default_provider and not isinstance(default_provider, Provider):
                     if not silent:
                         logger.warning(
@@ -328,6 +331,16 @@ class PluginInitializer(InitializerFaissMixin, InitializerFinalizeMixin):
                 if not silent:
                     logger.debug(f"获取默认 LLM Provider 失败: {e}")
                 self.llm_provider = None
+
+        if not self.llm_provider and isinstance(fallback_ids, list):
+            for provider_id in fallback_ids:
+                try:
+                    provider = self._get_provider_by_id(provider_id, silent=silent)
+                except Exception:  # noqa: BLE001 - optional host provider may be offline.
+                    continue
+                if isinstance(provider, Provider):
+                    self.llm_provider = provider
+                    break
 
     def _get_provider_by_id(self, provider_id: str, *, silent: bool):
         """静默检查阶段绕过会打印 warning 的 AstrBot 查询接口。"""

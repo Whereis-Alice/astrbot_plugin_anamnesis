@@ -326,6 +326,16 @@ class ProviderConfig(BaseModel):
         default=None, description="Embedding Provider ID"
     )
     llm_provider_id: str | None = Field(default=None, description="LLM Provider ID")
+    llm_fallback_provider_ids: list[str] = Field(default_factory=list, max_length=3)
+    llm_call_timeout_seconds: int = Field(default=0, ge=0, le=600)
+
+    @model_validator(mode="after")
+    def check_fallback_ids(self):
+        ids = self.llm_fallback_provider_ids
+        if any(not item or item != item.strip() for item in ids) or len(set(ids)) != len(ids):
+            raise ValueError("备用模型 ID 不可为空、重复或带首尾空格")
+        return self
+
     llm_stream_mode: str = Field(
         default="auto", pattern="^(auto|always|never)$",
         description="记忆处理 LLM 调用方式：auto 自动回退、always 流式、never 非流式",
@@ -924,6 +934,14 @@ def normalize_config(
                 replacement = dict(raw_value)
                 value[field_name] = replacement
                 normalize_fields(replacement, nested_fields, defaults.get(field_name, {}), path)
+                continue
+
+            if path == "provider_settings.llm_fallback_provider_ids":
+                try:
+                    ProviderConfig(llm_fallback_provider_ids=raw_value)
+                except ValidationError:
+                    value[field_name] = []
+                    record(path, raw_value, [], "备用模型列表无效，已禁用备用调用")
                 continue
 
             # New session overrides are a list of security-sensitive, exact-origin

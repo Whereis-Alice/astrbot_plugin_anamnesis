@@ -55,6 +55,11 @@
 .settings-reload-note, .settings-host-note { margin: 0 0 12px; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
 .settings-filter-bar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 .settings-filter-bar .input { flex: 1; min-width: 180px; }
+.settings-view-tabs { display: inline-flex; flex: 0 0 auto; gap: 3px; padding: 3px; border: 1px solid var(--border-color); border-radius: 9px; background: var(--bg-app); }
+.settings-view-tabs .btn { min-height: 32px; padding: 5px 11px; border-radius: 6px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+.settings-view-tabs .btn.is-active { background: var(--bg-card); color: var(--accent, #7a9e60); box-shadow: var(--shadow-xs); font-weight: 600; }
+.settings-category-control { display: inline-flex; min-width: 190px; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
+.settings-category-control .input { min-width: 145px; }
 #settings-dirty { font-size: 11px; color: var(--text-secondary); }
 #settings-feedback { margin-bottom: 16px; }
 .settings-section { margin-bottom: 16px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-card); overflow: hidden; }
@@ -65,6 +70,9 @@
 .settings-field.is-dirty { border-left: 3px solid var(--accent, #7a9e60); padding-left: 17px; }
 .settings-field-copy label { color: var(--text-primary); font-size: 13px; font-weight: 600; }
 .settings-field-copy p { margin: 6px 0; font-size: 11px; color: var(--text-secondary); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.settings-field-description { margin-top: 7px; color: var(--text-secondary); font-size: 11px; }
+.settings-field-description summary { width: fit-content; cursor: pointer; color: var(--accent, #7a9e60); }
+.settings-field-description p { margin: 6px 0 0; padding: 8px 10px; border-left: 2px solid var(--border-color); border-radius: 0 5px 5px 0; background: var(--bg-app); }
 .settings-field-key { font-size: 10px; color: var(--text-tertiary); overflow-wrap: anywhere; }
 .settings-field-key summary { cursor: pointer; }
 .settings-field-control { min-width: 0; }

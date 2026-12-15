@@ -118,7 +118,11 @@ class RuntimePageMixin:
                 limit = int(raw_limit)
                 if not 1 <= limit <= 500:
                     raise ValueError("追踪条数应为 1–500")
-                result = handler._memory_recall.get_recall_traces(session, limit)
+                recall = handler._memory_recall
+                if request.args.get("details") == "1":
+                    result = recall._recall_runtime.trace_overview(session, limit)
+                else:
+                    result = recall.get_recall_traces(session, limit)
             elif action == "grant":
                 origin = payload.get("origin")
                 persona_id = payload.get("persona_id")

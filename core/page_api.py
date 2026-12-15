@@ -15,6 +15,7 @@ from typing import Any
 from astrbot.api import logger
 from quart import g, request
 
+from .memory_groups import parse_group_key
 from .page_api_modules import (
     BackupHandler,
     ConsolidationHandler,
@@ -26,6 +27,7 @@ from .page_api_modules import (
     StatsHandler,
 )
 from .page_api_modules.settings_handler import SettingsHandler
+from .page_api_modules.diagnostics_handler import DiagnosticsHandler
 from .page_api_modules.administration_handler import AdministrationPageMixin
 from .page_api_modules.runtime_handler import RuntimePageMixin
 
@@ -49,7 +51,8 @@ class PluginPageApi(AdministrationPageMixin, RuntimePageMixin):
         self.graph_handler = GraphHandler(self.utils)
         self.prompt_handler = PromptHandler(self.utils)
         self.consolidation_handler = ConsolidationHandler(self.utils)
-        self.settings_handler = SettingsHandler(self.utils)
+        self.settings_handler = SettingsHandler(self.utils, self.plugin)
+        self.diagnostics_handler = DiagnosticsHandler(self.utils)
 
         # BackupHandler 需要 data_dir，延迟初始化
         self._backup_handler = None
@@ -69,11 +72,21 @@ class PluginPageApi(AdministrationPageMixin, RuntimePageMixin):
         register = self.plugin.context.register_web_api
         self.register_administration_routes()
         self.register_runtime_routes()
+        register(f"{PAGE_API_PREFIX}/usage", self.get_usage, ["GET"],
+                 "Anamnesis Page LLM usage")
+        register(f"{PAGE_API_PREFIX}/channels", self.list_channels, ["GET"],
+                 "Anamnesis Page channel memories")
+        register(f"{PAGE_API_PREFIX}/memories/lineage", self.get_lineage, ["GET"],
+                 "Anamnesis Page memory lineage")
+        register(f"{PAGE_API_PREFIX}/external/audit", self.list_service_audit, ["GET"],
+                 "Anamnesis Page read service audit")
         register(f"{PAGE_API_PREFIX}/profiles/review", self.review_profile, ["POST"], "Anamnesis profile claim review")
         register(f"{PAGE_API_PREFIX}/profiles/quarantine", self.quarantine_profile, ["POST"], "Anamnesis profile adoption hold")
         register(f"{PAGE_API_PREFIX}/profiles/alias", self.set_profile_alias, ["POST"], "Anamnesis profile display alias")
         register(f"{PAGE_API_PREFIX}/profiles/users", self.list_profile_users, ["GET"],
                  "Anamnesis Page profile directory")
+        register(f"{PAGE_API_PREFIX}/profiles/groups", self.list_profile_groups, ["GET"],
+                 "Anamnesis Page profile source groups")
         register(f"{PAGE_API_PREFIX}/config", self.get_config, ["GET"],
                  "Anamnesis Page settings")
         register(f"{PAGE_API_PREFIX}/config/update", self.update_config, ["POST"],
@@ -226,6 +239,36 @@ class PluginPageApi(AdministrationPageMixin, RuntimePageMixin):
     # ==================== 路由处理方法 ====================
     # 所有方法都委托给相应的处理器
 
+    async def get_usage(self) -> dict[str, Any]:
+        ready, error = await self._ensure_plugin_ready()
+        if error:
+            return error
+        return self.diagnostics_handler.usage(ready["memory_processor"])
+
+    async def list_channels(self) -> dict[str, Any]:
+        ready, error = await self._ensure_plugin_ready()
+        if error:
+            return error
+        return await self.diagnostics_handler.channels(ready["memory_engine"], request.args)
+
+    async def get_lineage(self) -> dict[str, Any]:
+        ready, error = await self._ensure_plugin_ready()
+        if error:
+            return error
+        handler = getattr(self.plugin, "event_handler", None)
+        return await self.diagnostics_handler.lineage(
+            ready["memory_engine"], getattr(handler, "_memory_recall", None),
+            request.args.get("id", request.args.get("memory_id")),
+        )
+
+    async def list_service_audit(self) -> dict[str, Any]:
+        _, error = await self._ensure_plugin_ready()
+        if error:
+            return error
+        return self.diagnostics_handler.audit(
+            getattr(self.plugin, "plugin_read_service", None), request.args.get("limit", 50)
+        )
+
     async def get_stats(self):
         """获取插件统计信息"""
         ready, error = await self._ensure_plugin_ready()
@@ -321,10 +364,14 @@ class PluginPageApi(AdministrationPageMixin, RuntimePageMixin):
         manager = getattr(self.plugin, "user_profile_manager", None)
         if manager is None:
             return self.utils.error("用户档案组件尚未初始化")
+        group_key = self.utils.optional_text(request.args.get("group"))
+        if group_key and parse_group_key(group_key) is None:
+            return self.utils.error("group 必须是有效的群聊来源标识")
         try:
             data = await manager.list_users_for_web(
                 query=str(request.args.get("q", ""))[:200],
                 source_session_id=self.utils.optional_text(request.args.get("session_id")),
+                **({"group_key": group_key} if group_key else {}),
                 limit=max(1, min(100, int(request.args.get("limit", 30)))),
                 offset=max(0, int(request.args.get("offset", 0))),
             )
@@ -334,6 +381,26 @@ class PluginPageApi(AdministrationPageMixin, RuntimePageMixin):
         except Exception:
             logger.exception("读取用户目录失败")
             return self.utils.error("读取用户目录失败，请查看插件日志")
+
+    async def list_profile_groups(self):
+        _, error = await self._ensure_plugin_ready()
+        if error:
+            return error
+        manager = getattr(self.plugin, "user_profile_manager", None)
+        if manager is None:
+            return self.utils.error("用户档案组件尚未初始化")
+        try:
+            limit = max(1, min(100, int(request.args.get("limit", 50))))
+            offset = max(0, int(request.args.get("offset", 0)))
+        except (TypeError, ValueError):
+            return self.utils.error("limit 和 offset 必须是整数")
+        try:
+            return self.utils.ok(await manager.list_groups_for_web(
+                query=str(request.args.get("q", ""))[:200], limit=limit, offset=offset,
+            ))
+        except Exception:
+            logger.exception("读取档案来源群聊失败")
+            return self.utils.error("读取档案来源群聊失败，请查看插件日志")
 
     async def list_profiles(self):
         """List independent user-profile facts for the administrator WebUI."""
@@ -350,8 +417,12 @@ class PluginPageApi(AdministrationPageMixin, RuntimePageMixin):
             offset = max(0, int(args.get("offset", 0)))
         except (TypeError, ValueError):
             return self.utils.error("limit 和 offset 必须是整数")
+        group_key = self.utils.optional_text(args.get("group"))
+        if group_key and parse_group_key(group_key) is None:
+            return self.utils.error("group 必须是有效的群聊来源标识")
         try:
             data = await profile_manager.list_for_web(
+                **({"group_key": group_key} if group_key else {}),
                 profile_scope=self.utils.optional_text(args.get("scope")),
                 **({"identity": self.utils.optional_text(args.get("identity"))} if args.get("identity") else {}),
                 source_session_id=self.utils.optional_text(args.get("session_id")),

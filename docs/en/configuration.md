@@ -1,6 +1,10 @@
 # Configuration
 
-Version 3.8.0 adds optional follow-up continuity and idle summaries, actual-recall traces, Embedding prefixes, exact-session overrides, and an optional read service. Defaults and limits are listed below; see the [upstream adaptation note](/en/upstream-sync-3.8.0) for the LivingMemory 2.18.0 review.
+Version 3.9.0 brings all 205 configuration fields into the Dashboard Settings page: 20 common items and the remaining advanced settings support category browsing, search, non-default filtering, resets, and validation. Saved changes take effect together after a plugin reload. The new fallback LLM provider chain and per-call timeout are off by default. When enabled, fallback providers receive the same prompt and conversation content after a primary-model failure; check that their data policies fit your use. Appearance preferences are stored in the browser, separately from plugin configuration.
+
+Diagnostics usage covers successful MemoryProcessor LLM calls since the current plugin load. When providers omit token counts, it estimates them from input/output character counts; it does not retain prompts or model replies. See the [3.9.0 upstream adaptation note](upstream-sync-3.9.0.md) for scope and design choices.
+
+Version 3.8.0 adds optional follow-up continuity and idle summaries, actual-recall traces, Embedding prefixes, exact-session overrides, and an optional read service. Defaults and limits are listed below; see the [3.8.0 adaptation note](upstream-sync-3.8.0.md) for the LivingMemory 2.18.0 review.
 
 See [3.4.0 adaptations](/en/upstream-sync-3.4.0) for fusion, time windows, agentic tools and deduplication switches. The dashboard settings page supports search and validated persistence; reload the plugin to apply saved values together.
 
@@ -27,10 +31,12 @@ Anamnesis defaults work for most users. The settings you usually need to touch a
 | `provider_settings.embedding_provider_id` | empty | Generates memory vectors. Empty uses the first available Embedding Provider; explicit selection is recommended |
 | `provider_settings.llm_provider_id` | empty | Summarizes conversations and evaluates memory importance. Empty means AstrBot's default LLM |
 | `provider_settings.llm_stream_mode` | `auto` | Memory LLM calls: `auto` switches only after an explicit non-streaming incompatibility; `always` streams; `never` uses non-streaming |
+| `provider_settings.llm_fallback_provider_ids` | `[]` | Up to three fallback Provider IDs tried after a primary LLM failure. Off by default; enabled providers receive the same prompt and conversation content |
+| `provider_settings.llm_call_timeout_seconds` | `0` | Per-call timeout; `0` adds no plugin-level limit, or set `1–600` seconds. Each provider is timed separately |
 
 Select an Embedding Provider explicitly and keep its model stable. With a blank ID, the first available model may change with host configuration. If you change the model and old memories recall poorly, run `/anam rebuild-index`.
 
-Streaming accepts only a complete response returned by the Provider after the stream ends. Missing final responses or interrupted streams follow the existing retry policy and never save partial text as a memory. Network and authentication errors do not trigger automatic streaming. Request timeouts remain controlled by the Provider or caller.
+Streaming accepts only a complete response returned by the Provider after the stream ends. Missing final responses or interrupted streams follow the retry/fallback policy and never save partial text as a memory. Network and authentication errors do not trigger automatic streaming. With `llm_call_timeout_seconds` at `0`, the plugin adds no timeout; existing Provider or caller limits still apply.
 
 ## Session management
 
@@ -207,7 +213,7 @@ Profiles live separately in `conversations.db` and bypass top-k ranking. When en
 
 Since 3.5.18, candidates trigger one additional independent batch check without persona. Whole messages preserve jokes, hypotheses, quotations and denials. Calling a fictional character “my wife” does not imply real marriage; explicit real-world marriage statements can still qualify. Failed, incomplete or timed-out checks skip unverified candidates. Disabling verification reduces calls but increases semantic error risk; source attribution and obvious-context checks remain. Existing facts are retained; use “Pause adoption” in a fact's details to stop injection while preserving review history.
 
-The Dashboard “User profiles” page uses a compact table for facts, recent group/user labels, and update times. Filter by scope, source chat, and key, then click a row to inspect and edit value, category, confidence, and expiry or delete one exact item. It is intended for administrators with plugin-page access. New extraction events record the latest group ID, group name, and user nickname; old rows receive these labels on the next related message, while a historical group name that was never stored remains unavailable and the session ID is retained. Existing facts remain visible, editable, and deletable when extraction is off. On first read in the matching chat, 3.2.0 user-scoped facts migrate to their recorded `source_session_id` chat only; switching back to `user` mode does not merge them back automatically.
+The Dashboard “User profiles” page uses contact cards and supports search by name or account ID, quick group selection, and group-name/ID search. A selected group scopes card previews, counts, and details to facts and evidence from that source. Open a card to browse facts by category and chat source, edit value, category, confidence, and expiry, or delete one exact item. The page is intended for administrators with plugin-page access. New extraction events record the latest group ID, group name, and user nickname; old rows receive these labels on the next related message, while a historical group name that was never stored remains unavailable and the session ID is retained. Existing facts remain visible, editable, and deletable when extraction is off. On first read in the matching chat, 3.2.0 user-scoped facts migrate to their recorded `source_session_id` chat only; switching back to `user` mode does not merge them back automatically.
 
 Use `/anam profile` to inspect your own profile and `/anam profile-clear [key]` to delete a key or your entire profile (omit `key`). These commands remain available while extraction is disabled. In a group, profile output is public; use a private chat for inspection. `/anam forget <id>` is the administrator's exact-ID memory deletion command. The optional Agent deletion tool also requires an exact ID and an explicit user request. The command, Dashboard batch deletion, and Agent tool all remove profile facts sourced from deleted memories.
 

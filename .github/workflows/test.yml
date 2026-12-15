@@ -56,6 +56,10 @@ jobs:
         working-directory: AstrBot/data/plugins/astrbot_plugin_anamnesis
         run: python -m pytest -q
 
+      - name: Install local graph dependencies
+        working-directory: AstrBot/data/plugins/astrbot_plugin_anamnesis
+        run: npm ci --ignore-scripts
+
       - name: Run frontend tests
         working-directory: AstrBot/data/plugins/astrbot_plugin_anamnesis
         run: npm run test:frontend
@@ -93,6 +97,7 @@ jobs:
           npm run test:redesign-browser
           npm run test:compact-browser
           npm run test:upstream-workspace-browser
+          npm run test:appearance-browser
       - name: Upload browser evidence
         if: always()
         uses: actions/upload-artifact@v4
