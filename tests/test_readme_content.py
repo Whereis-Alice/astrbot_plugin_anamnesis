@@ -58,10 +58,12 @@ def test_readme_local_images_exist() -> None:
             assert (ROOT / source).is_file(), f"{name} references missing {source}"
 
 
-def test_readmes_do_not_claim_a_3d_graph() -> None:
-    for name, content in _read_readmes().items():
-        outdated_claim = re.search(r"(?<![%\w])3D(?![%\w])", content)
-        assert outdated_claim is None, f"{name} contains an outdated graph claim"
+def test_readmes_describe_the_available_3d_graph() -> None:
+    readmes = _read_readmes()
+    assert "3D 星图" in readmes["README.md"]
+    assert "3D star map" in readmes["README_en.md"]
+    assert "трёхмерный граф" in readmes["README_ru.md"]
+    assert (ROOT / "pages/dashboard/graph-3d.js").is_file()
 
 
 def test_legacy_chinese_readme_points_to_default_homepage() -> None:
