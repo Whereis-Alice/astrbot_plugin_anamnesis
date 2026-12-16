@@ -2,6 +2,8 @@
 
 <p><strong>中文</strong> &nbsp;/&nbsp; <a href="README_en.md">English</a> &nbsp;/&nbsp; <a href="README_ru.md">Русский</a></p>
 
+<img src="logo.svg" width="120" height="120" alt="Anamnesis Logo">
+
 <h1>Anamnesis</h1>
 
 <p><strong>为 AstrBot 构建的长期记忆：精准召回，并在每次对话中持续演化。</strong></p>
@@ -107,7 +109,7 @@ Anamnesis 使用 [AGPL-3.0 许可证](LICENSE)发布。
 
 ### 可选外观
 
-Dashboard 顶栏可以切换「档案馆」和「清爽工作室」皮肤；选择保存在当前浏览器。系统浅色/深色主题仍可独立切换。
+Dashboard 外观面板提供 8 套皮肤（包含「档案馆」「清爽工作室」等主题风格），选择保存在当前浏览器；系统浅色/深色主题仍可独立切换。
 
 ### WebUI 阅读工作区（3.6.0）
 

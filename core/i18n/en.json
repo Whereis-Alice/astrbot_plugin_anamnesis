@@ -235,5 +235,13 @@
   "command": {
     "not_ready": "Command handler is not ready, current command cannot be executed.\nPlease run /anam status to check plugin status; if it keeps failing, check initialization logs.",
     "core_not_ready": "Plugin core components are not initialized.\nPlease run /anam status to check initialization status; if it still fails, check the exception stack trace in startup logs."
+  },
+  "profile": {
+    "no_permission": "Current user does not have memory access permission.",
+    "not_ready": "User profile manager is not ready yet.",
+    "empty": "No profile entries found for the current user.",
+    "header": "Current user profile:",
+    "item": "- {key} [{category}]: {value}",
+    "cleared": "Deleted {count} profile entries for the current user."
   }
 }

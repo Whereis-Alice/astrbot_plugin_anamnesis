@@ -235,5 +235,13 @@
   "command": {
     "not_ready": "命令处理器尚未就绪，当前命令无法执行。\n请先执行 /anam status 查看插件状态；若持续失败，请检查初始化日志。",
     "core_not_ready": "插件核心组件未初始化。\n请先执行 /anam status 查看初始化状态；如仍失败，请检查启动日志中的异常堆栈。"
+  },
+  "profile": {
+    "no_permission": "当前用户无记忆访问权限。",
+    "not_ready": "用户档案尚未就绪。",
+    "empty": "当前用户没有档案条目。",
+    "header": "当前用户档案：",
+    "item": "- {key} [{category}]：{value}",
+    "cleared": "已删除 {count} 条当前用户档案。"
   }
 }

@@ -3,6 +3,7 @@ utils 子模块
 """
 
 import asyncio
+import inspect
 import json
 import re
 import time
@@ -66,7 +67,7 @@ async def retry_on_failure(
 
     for attempt in range(max_retries + 1):
         try:
-            if asyncio.iscoroutinefunction(func):
+            if inspect.iscoroutinefunction(func):
                 return await func(*args, **kwargs)
             else:
                 return func(*args, **kwargs)

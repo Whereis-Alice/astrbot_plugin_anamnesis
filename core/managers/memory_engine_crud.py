@@ -1,11 +1,10 @@
 """
-MemoryEngine 的 MemoryEngineCrudMixin 拆分模块
-自动从 core/managers/memory_engine.py 拆分，保持行为不变
+MemoryEngine 的核心增删改查 Mixin。
+原文传输与衰减/访问统计已分别拆分至 memory_engine_transfer.py 与 memory_engine_lifecycle_ops.py。
 """
 
 import asyncio
 import json
-import math
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
@@ -18,11 +17,12 @@ from ...storage.alias_store import AliasStore
 from ...storage.atom_store import AtomStore
 from ...storage.sqlite_utils import configure_sqlite_connection, sqlite_connect_kwargs
 from ..memory_groups import MEMORY_GROUP_SQL
-from ..memory_transfer import MAX_IMPORT_ENTRIES, memory_import_key
 from ..models.memory_atom import AtomStatus, DecayType
 from ..processors.atom_classifier import classify_atoms
 from ..retrieval.hybrid_retriever import HybridResult
 from ..utils.number_utils import clamp_float, safe_float
+from .memory_engine_lifecycle_ops import MemoryEngineLifecycleOpsMixin
+from .memory_engine_transfer import MemoryEngineTransferMixin
 from .memory_mutation import (
     coordinate_memory_add,
     memory_mutation_task,
@@ -32,60 +32,44 @@ from .memory_mutation import (
 )
 
 
-class MemoryEngineCrudMixin:
+class MemoryEngineCrudMixin(
+    MemoryEngineTransferMixin,
+    MemoryEngineLifecycleOpsMixin,
+):
     """记忆增删改查；下列注解声明 MemoryEngine 提供的共享状态。"""
 
-    # 仅作类型声明，不赋默认值；共享状态始终由 MemoryEngine 持有。
     db_connection: aiosqlite.Connection | None
+
+
     config: dict[str, Any]
+
+
     faiss_db: Any
+
+
     atom_enabled: bool
+
+
     atom_store: AtomStore | None
+
+
     hybrid_retriever: Any | None
+
+
     dual_route_retriever: Any | None
+
+
     graph_memory_manager: Any | None
+
+
     alias_store: AliasStore | None
+
+
     _access_update_lock: asyncio.Lock
+
+
     _access_update_connection: aiosqlite.Connection | None
 
-    @staticmethod
-    def _is_sqlite_lock_error(error: BaseException) -> bool:
-        """Return whether an exception means SQLite is temporarily busy.
-
-        Different SQLite adapters expose the same condition as either
-        ``sqlite3.OperationalError`` or an adapter-specific subclass, so use
-        both the type and the stable message text.
-        """
-
-        message = str(error).lower()
-        # SQLite uses several stable variants, including "database table is
-        # locked" and "database schema is locked".  Keep the check narrow
-        # enough to avoid retrying unrelated application errors while covering
-        # both sqlite3 and adapter-wrapped OperationalError instances.
-        if (
-            not isinstance(error, sqlite3.OperationalError)
-            and "database" not in message
-        ):
-            return False
-        return ("locked" in message or "busy" in message) and "database" in message
-
-    def _access_update_retry_options(self) -> tuple[int, float]:
-        """Resolve bounded retry settings for best-effort access updates."""
-
-        config = getattr(self, "config", {}) or {}
-        try:
-            retries = int(config.get("sqlite_lock_retries", 4))
-        except (TypeError, ValueError, OverflowError):
-            retries = 4
-        retries = max(0, min(10, retries))
-        try:
-            delay = float(config.get("sqlite_lock_retry_delay_seconds", 0.1))
-        except (TypeError, ValueError, OverflowError):
-            delay = 0.1
-        if not math.isfinite(delay):
-            delay = 0.1
-        delay = max(0.01, min(2.0, delay))
-        return retries, delay
 
     async def _record_participant_aliases(self, metadata: dict[str, Any]) -> None:
         """Persist每个参与者的昵称，失败不影响记忆写入。"""
@@ -101,6 +85,7 @@ class MemoryEngineCrudMixin:
             raise
         except Exception:
             logger.warning("[MemoryEngine] 写入昵称别名失败（非致命）", exc_info=True)
+
 
     @coordinate_memory_add
     async def add_memory(
@@ -344,263 +329,6 @@ class MemoryEngineCrudMixin:
         self._invalidate_search_cache()
         return doc_id
 
-    @serialize_memory_mutation
-    async def save_memory_source(
-        self, memory_id: int, source_messages: list[dict[str, Any]]
-    ) -> None:
-        """Persist source messages outside retrieval metadata and indexes."""
-        if self.db_connection is None:
-            raise RuntimeError("数据库连接未初始化")
-        async with self.db_connection.execute("SELECT 1 FROM documents WHERE id=?", (int(memory_id),)) as cursor:
-            if await cursor.fetchone() is None:
-                raise RuntimeError("记忆已删除，无法保存原文")
-        now = time.time()
-        await self.db_connection.execute(
-            """
-            INSERT INTO memory_sources(memory_id, source_json, created_at, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(memory_id) DO UPDATE SET
-                source_json = excluded.source_json,
-                updated_at = excluded.updated_at
-            """,
-            (
-                int(memory_id),
-                json.dumps(source_messages, ensure_ascii=False),
-                now,
-                now,
-            ),
-        )
-        await self.db_connection.commit()
-
-    async def get_memory_source(self, memory_id: int) -> list[dict[str, Any]]:
-        """Return structured source messages for one memory."""
-        if self.db_connection is None:
-            return []
-        cursor = await self.db_connection.execute(
-            "SELECT source_json FROM memory_sources WHERE memory_id = ?",
-            (int(memory_id),),
-        )
-        row = await cursor.fetchone()
-        if not row:
-            return []
-        try:
-            value = json.loads(row[0])
-        except (json.JSONDecodeError, TypeError):
-            return []
-        return value if isinstance(value, list) else []
-
-    async def get_memory_transfer_records(
-        self, memory_ids: list[int] | None = None, *, group: str | None = None
-    ) -> list[dict[str, Any]]:
-        """Return portable memory records without retrieval-index internals."""
-        if memory_ids is not None and group is not None:
-            raise ValueError("请选择按群导出或导出指定的记忆 ID")
-        if self.db_connection is None:
-            return []
-
-        normalized_ids: list[int] | None = None
-        if memory_ids is not None:
-            normalized_ids = list(dict.fromkeys(int(item) for item in memory_ids))
-            if not normalized_ids:
-                return []
-
-        async def _fetch_rows(connection, batch: list[int] | None):
-            params: list[Any] = []
-            where_clause = ""
-            if batch is not None:
-                placeholders = ",".join("?" * len(batch))
-                where_clause = f"WHERE d.id IN ({placeholders})"
-                params.extend(batch)
-            cursor = await connection.execute(
-                f"""
-            SELECT d.id, d.text, d.metadata, d.created_at, d.updated_at,
-                   s.source_json
-            FROM documents AS d
-            LEFT JOIN memory_sources AS s ON s.memory_id = d.id
-            {where_clause}
-            ORDER BY d.id ASC
-            """,
-                params,
-            )
-            return await cursor.fetchall()
-
-        atoms_by_parent = {}
-        # Documents, retained source and lifecycle rows must come from one
-        # snapshot. A separate read connection also leaves the engine's shared
-        # write transaction untouched while export is running.
-        async with aiosqlite.connect(
-            self.db_path, **sqlite_connect_kwargs(self.config),
-        ) as connection:
-            await configure_sqlite_connection(connection, self.config)
-            connection.row_factory = aiosqlite.Row
-            await connection.execute("PRAGMA query_only=ON")
-            await connection.execute("BEGIN")
-            try:
-                if group is not None:
-                    async with connection.execute(
-                        f"SELECT id FROM documents WHERE {MEMORY_GROUP_SQL} = ? "
-                        "ORDER BY id LIMIT ?",
-                        (group, MAX_IMPORT_ENTRIES + 1),
-                    ) as cursor:
-                        group_ids = await cursor.fetchall()
-                    if len(group_ids) > MAX_IMPORT_ENTRIES:
-                        raise ValueError(
-                            f"单次最多导出 {MAX_IMPORT_ENTRIES} 条记忆，请选择部分记忆"
-                        )
-                    normalized_ids = [row["id"] for row in group_ids]
-
-                if normalized_ids is None:
-                    rows = await _fetch_rows(connection, None)
-                else:
-                    rows = []
-                    for offset in range(0, len(normalized_ids), 500):
-                        rows.extend(await _fetch_rows(
-                            connection, normalized_ids[offset:offset+500],
-                        ))
-                    rows.sort(key=lambda row: int(row["id"]))
-                cursor = await connection.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_atoms'",
-                )
-                has_atoms = await cursor.fetchone() is not None
-                if has_atoms:
-                    ids = [int(row["id"]) for row in rows]
-                    for offset in range(0, len(ids), 500):
-                        batch = ids[offset:offset+500]
-                        cursor = await connection.execute(
-                            "SELECT * FROM memory_atoms WHERE parent_memory_id IN "
-                            f"({','.join('?' for _ in batch)}) ORDER BY id", batch,
-                        )
-                        for atom in await cursor.fetchall():
-                            atoms_by_parent.setdefault(int(atom["parent_memory_id"]), []).append(dict(atom))
-            finally:
-                await connection.rollback()
-        records: list[dict[str, Any]] = []
-
-        def _build_records() -> list[dict[str, Any]]:
-            # 逐行 JSON 解析属于 CPU 密集工作，整体在 to_thread 中执行
-            for row in rows:
-                metadata = self._safe_json_dict(row["metadata"])
-                source_messages: list[dict[str, Any]] = []
-                if row["source_json"]:
-                    try:
-                        parsed_source = json.loads(row["source_json"])
-                    except (json.JSONDecodeError, TypeError):
-                        parsed_source = []
-                    if isinstance(parsed_source, list):
-                        source_messages = parsed_source
-                record = {
-                    "original_id": int(row["id"]),
-                    "content": str(row["text"] or ""),
-                    "importance": clamp_float(
-                        metadata.get("importance"), default=0.5
-                    ),
-                    "session_id": metadata.get("session_id"),
-                    "persona_id": metadata.get("persona_id"),
-                    "metadata": metadata,
-                    "source_messages": source_messages,
-                    "storage_created_at": row["created_at"],
-                    "storage_updated_at": row["updated_at"],
-                }
-                if has_atoms:
-                    record["atoms"] = atoms_by_parent.get(int(row["id"]), [])
-                records.append(record)
-            return records
-
-        await asyncio.to_thread(_build_records)
-        return records
-
-    async def get_memory_import_keys(self) -> set[tuple[str, str, str]]:
-        """Return duplicate keys for existing memories."""
-        if self.db_connection is None:
-            return set()
-        # 只取去重键所需的列，避免把整份 metadata 拉进内存
-        cursor = await self.db_connection.execute(
-            "SELECT text, "
-            "CASE WHEN json_valid(metadata) "
-            "THEN json_extract(metadata, '$.session_id') END AS session_id, "
-            "CASE WHEN json_valid(metadata) "
-            "THEN json_extract(metadata, '$.persona_id') END AS persona_id "
-            "FROM documents"
-        )
-        rows = await cursor.fetchall()
-
-        def _compute_keys() -> set[tuple[str, str, str]]:
-            return {
-                memory_import_key(
-                    str(row["text"] or ""),
-                    row["session_id"],
-                    row["persona_id"],
-                )
-                for row in rows
-            }
-
-        return await asyncio.to_thread(_compute_keys)
-
-    async def has_memory_import_key(
-        self, key: tuple[str, str, str], *, exclude_memory_id: int | None = None
-    ) -> bool:
-        """Check current scoped documents; callers guard the check and write together."""
-        if self.db_connection is None:
-            return False
-
-        def scope_values(value: str) -> list[Any]:
-            # Match memory_import_key's None/empty/zero equivalence and legacy
-            # JSON numeric scopes while keeping expression indexes usable.
-            if not value:
-                return [None, "", 0]
-            values: list[Any] = [value]
-            for converter in (int, float):
-                try:
-                    number = converter(value)
-                except (ValueError, OverflowError):
-                    continue
-                if str(number) == value and number not in values:
-                    values.append(number)
-            return values
-
-        scopes = [scope_values(key[1]), scope_values(key[2])]
-
-        async def query(*, safe_json: bool):
-            expressions = [
-                f"json_extract(metadata, '$.{field}')"
-                for field in ("session_id", "persona_id")
-            ]
-            if safe_json:
-                expressions = [
-                    f"CASE WHEN json_valid(metadata) THEN {expr} END"
-                    for expr in expressions
-                ]
-            conditions = [
-                "(" + " OR ".join(f"{expr} IS ?" for _ in values) + ")"
-                for expr, values in zip(expressions, scopes)
-            ]
-            async with self.db_connection.execute(
-                f"SELECT id,text, {expressions[0]} AS session_id, "
-                f"{expressions[1]} AS persona_id, "
-                "CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.status') END AS status "
-                "FROM documents WHERE " + " AND ".join(conditions)
-                + (" AND id != ?" if exclude_memory_id is not None else ""),
-                [value for values in scopes for value in values]
-                + ([exclude_memory_id] if exclude_memory_id is not None else []),
-            ) as cursor:
-                return await cursor.fetchall()
-
-        try:
-            rows = await query(safe_json=False)
-        except sqlite3.OperationalError as exc:
-            if "malformed json" not in str(exc).lower():
-                raise
-            rows = await query(safe_json=True)
-        matches = await asyncio.to_thread(
-            lambda: [row for row in rows if
-                memory_import_key(row["text"], row["session_id"], row["persona_id"]) == key]
-        )
-        if any(row["status"] != "importing" for row in matches):
-            return True
-        if matches:
-            ids = [row["id"] for row in matches]
-            raise ValueError(f"同范围内存在未完成的导入暂存记忆 {ids}，请重试原任务或核验后清理")
-        return False
 
     async def search_memories(
         self,
@@ -648,6 +376,7 @@ class MemoryEngineCrudMixin:
                 f"session_id={session_id})"
             )
             raise
+
 
     async def _search_memories_impl(
         self,
@@ -720,12 +449,6 @@ class MemoryEngineCrudMixin:
         self._set_cached_search_results(cache_key, results)
         return results
 
-    def _schedule_access_updates(self, ids):
-        queue = getattr(self, "_queue_access_updates", None)
-        if callable(queue):
-            queue(ids)
-        else:
-            self._create_tracked_task(self._update_access_times_internal(ids))
 
     async def get_memory(self, memory_id: int) -> dict[str, Any] | None:
         """
@@ -758,6 +481,7 @@ class MemoryEngineCrudMixin:
         except Exception:
             logger.warning("[MemoryEngine] 获取记忆详情失败", exc_info=True)
             return None
+
 
     @serialize_memory_mutation
     async def update_memory(
@@ -920,6 +644,7 @@ class MemoryEngineCrudMixin:
 
         return True
 
+
     async def _replacement_snapshot(self, memory_id: int) -> dict | None:
         """Read the primary record and source together; database errors propagate."""
         if self.db_connection is None:
@@ -934,6 +659,7 @@ class MemoryEngineCrudMixin:
         return {"text": row[0], "metadata": self._safe_json_dict(row[1]),
                 "source_messages": json.loads(row[2]) if row[2] else []}
 
+
     def _replacement_snapshot_matches(self, current: dict | None, expected: dict) -> bool:
         if current is None or current.get("text") != expected.get("text"):
             return False
@@ -946,6 +672,7 @@ class MemoryEngineCrudMixin:
             return False
         return "source_messages" not in expected or current["source_messages"] == expected["source_messages"]
 
+
     async def _rollback_replacement_if_original_exists(self, old_id: int, new_id: int) -> None:
         try:
             original = await self._replacement_snapshot(old_id)
@@ -955,6 +682,7 @@ class MemoryEngineCrudMixin:
         if original is not None:
             if not await self.delete_memory(new_id):
                 logger.error(f"[更新] 回滚新记忆失败 (memory_id={new_id})")
+
 
     @serialize_memory_mutation
     async def replace_memory(
@@ -990,6 +718,7 @@ class MemoryEngineCrudMixin:
             except Exception:
                 logger.warning("[更新] 取消时替换任务收尾失败", exc_info=True)
             raise
+
 
     async def _replace_memory_impl(
         self, memory_id: int, *, content: str, metadata: dict[str, Any], importance: float,
@@ -1149,6 +878,7 @@ class MemoryEngineCrudMixin:
             self._invalidate_search_cache()
             raise
 
+
     @serialize_memory_mutation
     async def delete_memory(self, memory_id: int) -> bool:
         """
@@ -1245,340 +975,6 @@ class MemoryEngineCrudMixin:
         self._invalidate_search_cache()
         return success
 
-    @track_memory_write
-    async def rebuild_graph_index(self) -> dict[str, int]:
-        """Stream active documents into a safe graph-memory rebuild."""
-        if self.graph_memory_manager is None:
-            return {"rebuilt": 0, "skipped": 0}
-
-        if self.db_connection is None:
-            raise RuntimeError("memory database is not initialized")
-
-        async def active_memory_batches():
-            last_id = 0
-            batch_size = 200
-            while True:
-                cursor = await self.db_connection.execute(
-                    """
-                    SELECT id, text, metadata
-                    FROM documents
-                    WHERE id > ?
-                      AND COALESCE(
-                          json_extract(metadata, '$.status'), 'active'
-                      ) = 'active'
-                    ORDER BY id
-                    LIMIT ?
-                    """,
-                    (last_id, batch_size),
-                )
-                rows = await cursor.fetchall()
-                if not rows:
-                    break
-
-                batch: list[tuple[int, str, dict[str, Any]]] = []
-                for row in rows:
-                    metadata = row["metadata"] or {}
-                    if isinstance(metadata, str):
-                        try:
-                            metadata = json.loads(metadata)
-                        except (json.JSONDecodeError, TypeError):
-                            metadata = {}
-                    elif not isinstance(metadata, dict):
-                        metadata = {}
-                    batch.append((int(row["id"]), str(row["text"] or ""), metadata))
-
-                last_id = int(rows[-1]["id"])
-                yield batch
-
-        self._invalidate_search_cache()
-        return await self.graph_memory_manager.rebuild_memory_batches(
-            active_memory_batches()
-        )
-
-    async def update_importance(self, memory_id: int, new_importance: float) -> bool:
-        """
-        更新记忆重要性
-
-        Args:
-            memory_id: 记忆ID
-            new_importance: 新重要性值(0-1)
-
-        Returns:
-            bool: 是否更新成功
-        """
-        return await self.update_memory(memory_id, {"importance": new_importance})
-
-    @serialize_memory_mutation
-    async def apply_daily_decay(self, decay_rate: float, days: int = 1) -> int:
-        """
-        批量应用重要性衰减
-
-        Args:
-            decay_rate: 每日衰减率 (0-1)
-            days: 衰减天数（用于补偿错过的天数）
-
-        Returns:
-            int: 受影响的记忆数量；失败返回 -1，调度器应保留重试机会
-        """
-        if decay_rate <= 0 or days <= 0:
-            return 0
-
-        if self.db_connection is None:
-            logger.error("[衰减] 数据库连接未初始化")
-            return -1
-
-        try:
-            if decay_rate >= 1:
-                decay_rate = 1.0
-            access_window_days = float(
-                self.config.get("access_decay_window_days", 30.0)
-            )
-            max_access_count = float(self.config.get("access_decay_max_count", 10.0))
-            access_decay_multiplier = float(
-                self.config.get("access_count_decay_multiplier", 0.5)
-            )
-            protected_threshold = clamp_float(
-                self.config.get("protected_importance_threshold"), default=1.0
-            )
-            access_window_start = time.time() - max(1.0, access_window_days) * 86400.0
-            access_decay_multiplier = max(0.0, min(1.0, access_decay_multiplier))
-            cursor = await self.db_connection.execute(
-                "SELECT id, metadata FROM documents WHERE json_extract(metadata, '$.importance') IS NOT NULL OR metadata LIKE '%\"importance\"%'"
-            )
-            rows = await cursor.fetchall()
-
-            safe_json_dict = self._safe_json_dict
-
-            def _compute_updates() -> list[tuple[float, int]]:
-                updates: list[tuple[float, int]] = []
-                for row in rows:
-                    metadata = safe_json_dict(row["metadata"])
-                    importance = clamp_float(metadata.get("importance"), default=0.5)
-                    if importance >= protected_threshold:
-                        continue
-                    access_count = safe_float(metadata.get("access_count"), 0.0)
-                    last_access_time = safe_float(
-                        metadata.get("last_access_time"), 0.0
-                    )
-
-                    recent_access_factor = (
-                        1.0 if last_access_time >= access_window_start else 0.5
-                    )
-                    access_factor = min(1.0, access_count / max(1.0, max_access_count))
-                    effective_decay_rate = decay_rate * (
-                        1 - 0.5 * access_factor * recent_access_factor
-                    )
-                    decay_factor = (1 - effective_decay_rate) ** days
-                    updates.append((decay_factor, int(row["id"])))
-                return updates
-
-            # 卸载逐行 JSON 解析与数值计算，避免阻塞事件循环。
-            updates = await asyncio.to_thread(_compute_updates)
-
-            if not updates:
-                return 0
-
-            sql = """
-                UPDATE documents
-                SET metadata = json_set(
-                    metadata,
-                    '$.importance', MAX(0.01, ROUND(
-                        MIN(1.0, MAX(0.0, anam_finite_number(
-                            json_extract(metadata, '$.importance'), 0.5
-                        ))) * ?, 4
-                    )),
-                    '$.access_count', CAST(
-                        anam_finite_number(json_extract(metadata, '$.access_count'), 0)
-                        * ? AS INTEGER
-                    )
-                )
-                WHERE id = ? AND json_valid(metadata)
-                  AND MIN(1.0, MAX(0.0, anam_finite_number(
-                      json_extract(metadata, '$.importance'), 0.5
-                  ))) < ?
-                """
-            parameters = [
-                (factor, access_decay_multiplier, doc_id, protected_threshold)
-                for factor, doc_id in updates
-            ]
-
-            async def write_decay(connection):
-                await connection.create_function(
-                    "anam_finite_number", 2, safe_float, deterministic=True
-                )
-                await connection.execute("SAVEPOINT anam_daily_decay")
-                try:
-                    cursor = await connection.executemany(sql, parameters)
-                    await connection.execute("RELEASE SAVEPOINT anam_daily_decay")
-                    return cursor.rowcount
-                except BaseException:
-                    # 本批次任一步失败都撤销衰减，避免重试时前半批被重复衰减。
-                    await connection.execute("ROLLBACK TO SAVEPOINT anam_daily_decay")
-                    await connection.execute("RELEASE SAVEPOINT anam_daily_decay")
-                    raise
-
-            async def finish_decay(connection):
-                # aiosqlite 入队的提交不会随 await 取消而撤销。保护事务收尾，
-                # 让调用方拿到确定结果，避免取消打断 RELEASE 后错误地重试。
-                transaction = asyncio.create_task(write_decay(connection))
-                try:
-                    return await asyncio.shield(transaction)
-                except asyncio.CancelledError:
-                    while not transaction.done():
-                        try:
-                            await asyncio.shield(transaction)
-                        except asyncio.CancelledError:
-                            continue
-                        except Exception:
-                            break
-                    # 取回事务异常，但取消仍应传播。
-                    if not transaction.cancelled():
-                        error = transaction.exception()
-                        if error is None:
-                            self._invalidate_search_cache()
-                    raise
-
-            db_path = getattr(self, "db_path", None)
-            if db_path:
-                # 与多步记忆写入隔离，衰减不会提交/回滚主连接上的其它工作。
-                async with aiosqlite.connect(
-                    db_path, **sqlite_connect_kwargs(self.config)
-                ) as connection:
-                    await configure_sqlite_connection(connection, self.config)
-                    affected = await finish_decay(connection)
-            else:
-                affected = await finish_decay(self.db_connection)
-
-            logger.info(
-                f"[衰减] 批量衰减完成: 衰减率={decay_rate}, 天数={days}, "
-                f"访问窗口={access_window_days:.1f}天, 影响记录={affected}"
-            )
-
-            self._invalidate_search_cache()
-            return affected
-
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            logger.error(f"[衰减] 批量衰减失败: {e}", exc_info=True)
-            return -1
-
-    async def update_access_time(self, memory_id: int) -> bool:
-        """
-        更新最后访问时间
-
-        Args:
-            memory_id: 记忆ID
-
-        Returns:
-            bool: 是否更新成功
-        """
-        return await self._update_access_time_internal(memory_id)
-
-    async def _update_access_time_internal(self, memory_id: int) -> bool:
-        """Atomically bump a single memory's access time and count."""
-        return await self._update_access_times_internal([memory_id])
-
-    async def _update_access_times_internal(self, doc_ids: list[int], *, counts=None) -> bool:
-        """Atomically bump access time and count for multiple memories in one UPDATE.
-
-        Args:
-            doc_ids: Document ids to update.
-
-        Returns:
-            bool: True if at least one row was updated.
-        """
-        unique_ids = list(dict.fromkeys(int(doc_id) for doc_id in doc_ids))
-        if not unique_ids:
-            return False
-
-        current_time = time.time()
-        retries, retry_delay = self._access_update_retry_options()
-        lock = getattr(self, "_access_update_lock", None)
-        # Prefer the isolated connection created by MemoryEngine.  Falling
-        # back to ``db_connection`` keeps the mixin usable in small test
-        # doubles and by older embedders that do not provide one.
-        access_connection = getattr(self, "_access_update_connection", None)
-        if access_connection is None:
-            access_connection = getattr(self, "db_connection", None)
-
-        async def _write_once() -> bool:
-            if access_connection is None:
-                return False
-
-            # 单条原子 SQL，避免并发召回任务对同一记忆产生丢失更新，
-            # 同时将多条结果合并为一次 commit 以降低写放大。
-            placeholders = ",".join("?" * len(unique_ids))
-            increments = "CASE id " + " ".join("WHEN ? THEN ?" for _ in unique_ids) + " ELSE 1 END"
-            count_params = [value for doc_id in unique_ids
-                            for value in (doc_id, max(1, int((counts or {}).get(doc_id, 1))))]
-            cursor = await access_connection.execute(
-                f"""
-                UPDATE documents
-                SET metadata = CASE
-                    WHEN json_valid(metadata) THEN json_set(
-                        json_set(metadata, '$.last_access_time', ?),
-                        '$.access_count',
-                        MIN(
-                            COALESCE(
-                                CAST(json_extract(metadata, '$.access_count') AS INTEGER),
-                                0
-                            ) + ({increments}),
-                            1000000
-                        )
-                    )
-                    ELSE json_set('{{}}', '$.last_access_time', ?, '$.access_count', ({increments}))
-                END
-                WHERE id IN ({placeholders})
-                """,
-                (current_time, *count_params, current_time, *count_params, *unique_ids),
-            )
-            await access_connection.commit()
-            return cursor.rowcount > 0
-
-        for attempt in range(retries + 1):
-            try:
-                # The engine's access-update lock coalesces the burst of
-                # best-effort recall writes.  Keep compatibility with small
-                # test doubles that do not define the lock.
-                if lock is None:
-                    return await _write_once()
-                async with lock:
-                    return await _write_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                # A failed UPDATE may leave a pending transaction on the
-                # aiosqlite connection.  Roll it back before retrying so the
-                # next attempt does not inherit a stale write lock.
-                if access_connection is not None:
-                    try:
-                        await access_connection.rollback()
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        logger.debug(
-                            "访问时间更新失败后的事务回滚失败",
-                            exc_info=True,
-                        )
-
-                if not self._is_sqlite_lock_error(error) or attempt >= retries:
-                    # 访问时间是增强性元数据，失败不应影响召回主流程。
-                    logger.warning(
-                        f"批量更新访问时间失败 (doc_ids={unique_ids}): {error}",
-                        exc_info=True,
-                    )
-                    return False
-
-                wait_seconds = min(2.0, retry_delay * (2**attempt))
-                logger.debug(
-                    "SQLite 暂时繁忙，稍后重试访问时间更新 "
-                    f"(attempt={attempt + 1}/{retries}, wait={wait_seconds:.2f}s, "
-                    f"doc_ids={unique_ids})"
-                )
-                await asyncio.sleep(wait_seconds)
-
-        return False
 
     async def get_session_memories(
         self,
@@ -1639,3 +1035,4 @@ class MemoryEngineCrudMixin:
                 exc_info=True,
             )
             return []
+

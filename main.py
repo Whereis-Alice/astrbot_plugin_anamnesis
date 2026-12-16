@@ -540,22 +540,11 @@ class AnamnesisPlugin(Star):
         if not ready:
             yield event.plain_result(message)
             return
-        if not is_event_memory_allowed(self.config_manager, event):
-            yield event.plain_result("当前用户无记忆访问权限。")
+        if not self.command_handler:
+            yield event.plain_result(self._command_handler_not_ready_message())
             return
-        if self.user_profile_manager is None:
-            yield event.plain_result("用户档案尚未就绪。")
-            return
-        facts = await self.user_profile_manager.get_profile(event)
-        if not facts:
-            yield event.plain_result("当前用户没有档案条目。")
-            return
-        lines = ["当前用户档案："]
-        lines.extend(
-            f"- {fact['profile_key']} [{fact['category']}]：{fact['value']}"
-            for fact in facts
-        )
-        yield event.plain_result("\n".join(lines))
+        async for message in self.command_handler.handle_profile(event):
+            yield message
 
     @anam.command("profile-clear")
     async def profile_clear(
@@ -566,14 +555,11 @@ class AnamnesisPlugin(Star):
         if not ready:
             yield event.plain_result(message)
             return
-        if not is_event_memory_allowed(self.config_manager, event):
-            yield event.plain_result("当前用户无记忆访问权限。")
+        if not self.command_handler:
+            yield event.plain_result(self._command_handler_not_ready_message())
             return
-        if self.user_profile_manager is None:
-            yield event.plain_result("用户档案尚未就绪。")
-            return
-        count = await self.user_profile_manager.delete_profile(event, key or None)
-        yield event.plain_result(f"已删除 {count} 条当前用户档案。")
+        async for message in self.command_handler.handle_profile_clear(event, key):
+            yield message
 
     @permission_type(PermissionType.ADMIN)
     @anam.command("rebuild-index")
@@ -742,6 +728,9 @@ class AnamnesisPlugin(Star):
         ready, message = await self._ensure_plugin_ready()
         if not ready:
             yield event.plain_result(message)
+            return
+        if not self.command_handler:
+            yield event.plain_result(self._command_handler_not_ready_message())
             return
         async for result in self.command_handler.handle_migrate_scope(event, source, target, mode, fingerprint, persona):
             yield result
